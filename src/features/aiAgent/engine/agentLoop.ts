@@ -15,6 +15,7 @@ import { TOOL_SCHEMAS, executeTool, type ToolContext } from './tools';
 import { buildFocusedDigest } from '../knowledge/collectionRegistry';
 import { clearQueryCache } from './queryEngine';
 import { chatGroq, chatGemini } from './llmProviders';
+import { fastPathHelp } from './fastPath';
 
 
 export interface AgentStep {
@@ -183,11 +184,11 @@ function friendlyError(groqErr: any, gemErr: any): string {
     return `🌐 **Internet connection ka issue lag raha hai**\n\nConnection check karke dobara try karein.`;
   }
 
-  return (
-    `❌ AI abhi jawab nahi de paa raha.\n\n` +
-    `_${msg.slice(0, 200)}_\n\n` +
-    `💡 Thodi der baad try karein, ya sawaal simple karke poochein.`
-  );
+  // Do NOT surface provider names ("All Groq providers failed"). That tells
+  // the user nothing and makes a configuration gap look like a broken
+  // product. Show what still works instead — the offline engine answers most
+  // real questions with no AI at all.
+  return `⚠️ Cloud AI abhi available nahi hai.\n\n${fastPathHelp()}`;
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -239,7 +240,7 @@ export async function runAgent(
         // Koi tool nahi → final jawab
         if (!calls.length) {
           return {
-            reply: msg.content?.trim() || 'Jawab nahi bana paaya.',
+            reply: msg.content?.trim() || fastPathHelp(),
             steps, provider: 'groq', model: AI_CONFIG.groqModel,
             iterations: i + 1, elapsedMs: Date.now() - started,
           };
@@ -322,7 +323,7 @@ export async function runAgent(
         if (!fnCalls.length) {
           const text = parts.map((p: any) => p.text ?? '').join('').trim();
           return {
-            reply: text || 'Jawab nahi bana paaya.',
+            reply: text || fastPathHelp(),
             steps, provider: 'gemini', model: AI_CONFIG.geminiModel,
             iterations: i + 1, elapsedMs: Date.now() - started,
           };

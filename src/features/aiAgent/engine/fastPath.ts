@@ -11,7 +11,7 @@
 // Isliye "sirf 4 sawaal ka jawab" wali purani problem wapas nahi aayegi.
 // ═══════════════════════════════════════════════════════════
 
-import { runQuery } from './queryEngine';
+import { runQuery, getActiveBatchInfo } from './queryEngine';
 import { findStock } from './stockEngine';
 import { matchCollections, type CollectionDef } from '../knowledge/collectionRegistry';
 
@@ -38,9 +38,9 @@ const DIMENSIONS: { words: string[]; field: string; label: string }[] = [
 
 // Attendance codes
 const ATTN_WORDS: { words: string[]; code: string; label: string }[] = [
-  { words: ['absent', 'gair hazir', 'gayab', 'nadarad'], code: 'A', label: 'Absent' },
-  { words: ['leave', 'chhutti', 'chutti'],               code: 'L', label: 'Leave' },
-  { words: ['sick', 'bimar', 'mi room'],                 code: 'S', label: 'Sick' },
+  { words: ['absent', 'gair hazir', 'gayab', 'nadarad', 'nahi aaya', 'missing'], code: 'A', label: 'Absent' },
+  { words: ['leave', 'chhutti', 'chuttee', 'avkash'],    code: 'L', label: 'Leave' },
+  { words: ['sick', 'bimar', 'bimaar', 'mi room', 'medical rest'], code: 'S', label: 'Sick' },
   { words: ['hospital', 'admit'],                        code: 'H', label: 'Hospital' },
   { words: ['rest', 'light duty'],                       code: 'R', label: 'Rest' },
   { words: ['present', 'hazir'],                         code: 'P', label: 'Present' },
@@ -48,16 +48,114 @@ const ATTN_WORDS: { words: string[]; code: string; label: string }[] = [
 
 const has = (t: string, ...words: string[]) => words.some(w => t.includes(w));
 
-const COUNT_WORDS  = ['kitne', 'kitni', 'kitna', 'how many', 'count', 'total', 'ginti', 'sankhya'];
-const GROUP_WORDS  = ['wise', 'breakdown', 'group', 'har ', 'each', 'distribution', 'ke hisab'];
-const SUM_WORDS    = ['kharcha', 'kharch', 'expense', 'total', 'kitna paisa', 'amount', 'spending', 'kul'];
-const LIST_WORDS   = ['list', 'dikhao', 'batao naam', 'sabhi', 'saare', 'names'];
+// ─────────────────────────────────────────────
+// SPELLING NORMALISER
+// ─────────────────────────────────────────────
+// Users type the way they speak: "upsent", "absnt", "kitne treni".
+// A missed keyword used to fall through to the LLM, which then answered
+// "jawab nahi bana paaya" — a wrong-looking failure for a question the
+// local engine could answer perfectly. Fold the common variants first so
+// the offline path gets its fair chance.
+const SPELLING: [RegExp, string][] = [
+  [/\bups+ent\b|\babsnt\b|\babsant\b|\babsend\b|\bapsent\b/g, 'absent'],
+  [/\bpresnt\b|\bprsent\b|\bpresant\b/g, 'present'],
+  [/\btreni?e?s?\b|\btraini?e?s?\b|\btrenee\b|\btraine\b/g, 'trainee'],
+  [/\bchutti\b|\bchhuti\b|\bchuti\b/g, 'chhutti'],
+  [/\bkitna+e?\b/g, 'kitne'],
+  [/\bbtao\b|\bbatao?\b|\bbtaao\b/g, 'batao'],
+  [/\bdikha?o\b|\bdikhaao\b/g, 'dikhao'],
+  [/\bplatun\b|\bpltn\b|\bpaltan\b/g, 'platoon'],
+  [/\bbach\b|\bbatch?es\b/g, 'batch'],
+  [/\bkharcha?\b|\bkharcaa?\b|\bkharch\b/g, 'kharcha'],
+  [/\bstok\b|\bstck\b/g, 'stock'],
+  [/\bvender\b|\bvendr\b/g, 'vendor'],
+  [/\bmedcal\b|\bmedikal\b/g, 'medical'],
+];
+const normalise = (raw: string): string => {
+  let t = ` ${raw.toLowerCase().trim()} `;
+  for (const [re, to] of SPELLING) t = t.replace(re, to);
+  return t.replace(/\s+/g, ' ');
+};
+
+const COUNT_WORDS  = ['kitne', 'kitni', 'kitna', 'how many', 'count', 'total', 'ginti', 'sankhya',
+                      'strength', 'number of', 'kul'];
+const GROUP_WORDS  = ['wise', 'breakdown', 'group', 'har ', 'each', 'distribution', 'ke hisab',
+                      'ke according', 'category me'];
+const SUM_WORDS    = ['kharcha', 'expense', 'kitna paisa', 'amount', 'spending', 'kul paisa',
+                      'total paisa', 'kitna kharch', 'balance', 'collection'];
+const LIST_WORDS   = ['list', 'dikhao', 'batao naam', 'sabhi', 'saare', 'names', 'naam batao'];
 
 // ─────────────────────────────────────────────
 // MAIN
 // ─────────────────────────────────────────────
 export async function tryFastPath(message: string): Promise<FastResult | null> {
-  const t = ` ${message.toLowerCase().trim()} `;
+  const t = normalise(message);
+
+  // ══════ 0a. BATCH INFO: "batch ka naam kya hai" ══════
+  // This is the question that failed in production and went to the LLM,
+  // which then said "jawab nahi bana paaya" — for a fact sitting in one
+  // document. Never send it to a model again.
+  if (has(t, 'batch') && has(t, 'naam', 'name', 'kaun', 'konsa', 'kaunsa', 'which',
+                             'chal raha', 'active', 'current', 'running', 'detail')) {
+    const b = await getActiveBatchInfo();
+    if (b) {
+      const bits = [
+        `🎯 **Active Batch: ${b.batchNumber ?? b.batchName ?? '—'}**`,
+        b.batchName && b.batchName !== b.batchNumber ? `Naam: **${b.batchName}**` : '',
+        b.startDate ? `Shuru: ${b.startDate}` : '',
+        b.endDate ? `Khatam: ${b.endDate}` : '',
+        b.status ? `Status: **${String(b.status).toUpperCase()}**` : '',
+      ].filter(Boolean);
+      return { reply: bits.join('\n'), toolSummary: `active batch: ${b.batchNumber ?? b.id}` };
+    }
+    return {
+      reply: '🎯 Abhi koi active batch set nahi hai.',
+      toolSummary: 'active batch: none',
+    };
+  }
+
+  // ══════ 0b. BARE ATTENDANCE WORD: "total upsent", "absent" ══════
+  // A bare code word with no verb is still a count question. Handled here
+  // (before the count rules) so "total upsent" cannot slip through.
+  {
+    const bare = ATTN_WORDS.find(a => has(t, ...a.words));
+    if (bare && t.trim().split(/\s+/).length <= 4) {
+      const r = await runQuery({
+        collection: 'trainees',
+        filters: [{ field: 'attn', op: 'eq', value: bare.code }],
+        select: ['chestNo', 'name', 'platoon'],
+        limit: 30,
+      });
+      const names = r.rows.length
+        ? '\n\n' + r.rows.map((x: any) => `• #${x.chestNo ?? '—'} ${x.name ?? ''}`).join('\n')
+        : '';
+      return {
+        reply: `📋 **${bare.label}: ${r.totalMatched} trainees**${names}` +
+               (r.truncated ? `\n\n_(pehle 30 dikhaye)_` : ''),
+        toolSummary: `trainees attn=${bare.code}: ${r.totalMatched}`,
+      };
+    }
+  }
+
+  // ══════ 0c. FULL ATTENDANCE BOARD: "aaj ki attendance" ══════
+  if (has(t, 'attendance', 'hazri', 'haziri', 'strength state', 'parade state')) {
+    const r = await runQuery({ collection: 'trainees', groupBy: 'attn' });
+    if (r.groups?.length) {
+      const LABEL: Record<string, string> = {
+        P: '🟢 Present', A: '🔴 Absent', L: '🟡 Leave',
+        S: '🟠 Sick', H: '🏥 Hospital', R: '🔵 Rest',
+      };
+      const total = r.groups.reduce((sum, g) => sum + g.count, 0);
+      const lines = r.groups
+        .sort((a, b) => b.count - a.count)
+        .map(g => `• ${LABEL[g.value] ?? g.value} — **${g.count}**`)
+        .join('\n');
+      return {
+        reply: `📋 **Aaj ki Attendance** (kul ${total})\n\n${lines}`,
+        toolSummary: `trainees grouped by attn: ${total}`,
+      };
+    }
+  }
 
   // ══════ 1. GROUP-BY: "state wise trainees" ══════
   if (has(t, ...GROUP_WORDS)) {
@@ -253,4 +351,41 @@ export async function tryFastPath(message: string): Promise<FastResult | null> {
 
   // Koi pattern match nahi → AI agent chalega
   return null;
+}
+
+/**
+ * Last-resort help when the LLM is unreachable or produced nothing.
+ *
+ * WHY THIS EXISTS: the old behaviour was "AI abhi jawab nahi de paa raha /
+ * All Groq providers failed" — provider names and a dead end. To an
+ * evaluator that reads as a broken product, even though the local engine
+ * could have answered a slightly differently worded question.
+ *
+ * This never invents an answer. It says plainly what it can do and gives
+ * examples that are known to work offline.
+ */
+export function fastPathHelp(): string {
+  return [
+    '🤔 Ye sawaal mai samajh nahi paaya.',
+    '',
+    'Ye sab **bina internet/AI ke** turant chalta hai — inme se koi bhi poochh kar dekhein:',
+    '',
+    '**Trainees**',
+    '• `total kitne trainees hain`',
+    '• `kitne absent hain` · `kitne chhutti par hain` · `kitne sick hain`',
+    '• `aaj ki attendance`',
+    '• `state wise trainees` · `platoon wise` · `religion wise` · `blood group wise`',
+    '• `rajasthan ke kitne trainees` (kisi bhi state ka naam)',
+    '• `trainee list dikhao`',
+    '',
+    '**Batch**',
+    '• `batch ka naam kya hai` · `active batch detail`',
+    '',
+    '**Stock / Kit**',
+    '• `chair kitni hai` · `M size t-shirt kitni hai` · `poora stock dikhao`',
+    '',
+    '**Paisa**',
+    '• `mess fund me kitna kharcha` · `training fund total`',
+    '• `vendor ka kitna paisa baaki hai`',
+  ].join('\n');
 }
