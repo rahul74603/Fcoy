@@ -172,6 +172,15 @@ check(/runGroqModelFailover\(models, keys/.test(fnI),
 check(/msg\.reasoning/.test(fnI),
   'aiGroq falls back to the reasoning field when content is empty');
 
+// The client agent loop reads the raw assistant message, so it needs the
+// same content-then-reasoning fallback the server applies. Without it a
+// reasoning model returns a successful call that renders as a failure.
+const loopSrc = read('src/features/aiAgent/engine/agentLoop.ts');
+check(/function msgText\(/.test(loopSrc), 'agentLoop has a msgText reader');
+check(/msg\?\.reasoning/.test(loopSrc), 'agentLoop falls back to the reasoning field');
+check(!/msg\.content\?\.trim\(\) \|\| fastPathHelp/.test(loopSrc),
+  'agentLoop no longer reads content directly at the Groq exit');
+
 // ── AI KEY PLACEHOLDERS ──
 // A deploy resolves every declared secret, so projects that never used AI
 // must store a placeholder to deploy at all. That placeholder must never be

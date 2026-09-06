@@ -225,7 +225,7 @@ export async function runAgent(
       for (let i = 0; i < MAX_ITERATIONS; i++) {
         let data: any;
         try {
-          data = await chatGroq({ messages, tools: TOOL_SCHEMAS, temperature: 0.1, maxTokens: 1200 });
+          data = await chatGroq({ messages, tools: TOOL_SCHEMAS, temperature: 0.1, maxTokens: 3000 });
         } catch (gErr) {
           // Groq unavailable → bounded failover to Gemini for this turn.
           console.warn('Groq fail, Gemini failover:', (gErr as any)?.message);
@@ -240,7 +240,7 @@ export async function runAgent(
         // Koi tool nahi → final jawab
         if (!calls.length) {
           return {
-            reply: msg.content?.trim() || fastPathHelp(),
+            reply: msgText(msg) || fastPathHelp(),
             steps, provider: 'groq', model: AI_CONFIG.groqModel,
             iterations: i + 1, elapsedMs: Date.now() - started,
           };
@@ -291,9 +291,9 @@ export async function runAgent(
         role: 'user',
         content: 'Ab tak jo data mila hai usi se final jawab do. Aur tool mat chalao.',
       });
-      const finalData = await chatGroq({ messages, temperature: 0.1, maxTokens: 1200 });
+      const finalData = await chatGroq({ messages, temperature: 0.1, maxTokens: 3000 });
       return {
-        reply: finalData?.choices?.[0]?.message?.content?.trim() || 'Data mila par jawab nahi ban paaya.',
+        reply: msgText(finalData?.choices?.[0]?.message) || 'Data mila par jawab nahi ban paaya.',
         steps, provider: 'groq', model: AI_CONFIG.groqModel,
         iterations: MAX_ITERATIONS, elapsedMs: Date.now() - started,
       };
@@ -304,7 +304,25 @@ export async function runAgent(
     }
   }
 
-  // ══════════ GEMINI PATH (fallback — backend callable in production) ══════════
+  /**
+ * Read an assistant message's text.
+ *
+ * The Groq model ladder now lands on openai/gpt-oss-*, which are REASONING
+ * models: they can put the answer in `reasoning` and leave `content` empty.
+ * agentLoop read `content` only, so a successful call rendered as
+ * "jawab nahi ban paaya" / the help text — the exact failure seen after the
+ * tools had already run fine (2 lookups, 150 records, then nothing).
+ * functions/index.js applies this same fallback server-side; the client
+ * needs it too because the agent loop reads the raw message.
+ */
+function msgText(msg: any): string {
+  const c = typeof msg?.content === 'string' ? msg.content.trim() : '';
+  if (c) return c;
+  const r = typeof msg?.reasoning === 'string' ? msg.reasoning.trim() : '';
+  return r;
+}
+
+// ══════════ GEMINI PATH (fallback — backend callable in production) ══════════
   if (AI_CONFIG.enableGemini) {
     try {
       const contents: any[] = [

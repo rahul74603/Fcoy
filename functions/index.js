@@ -261,7 +261,7 @@ export const aiGroq = onCall(
   async (request) => {
     await assertAiAuthorizedAndLicensed(request);
 
-    const { messages, temperature = 0.1, maxTokens = 1000, responseFormat, tools, toolChoice, model } =
+    const { messages, temperature = 0.1, maxTokens = 3000, responseFormat, tools, toolChoice, model } =
       request.data || {};
     if (!Array.isArray(messages) || messages.length === 0) {
       throw new HttpsError('invalid-argument', 'messages[] is required.');
@@ -273,7 +273,7 @@ export const aiGroq = onCall(
     const body = {
       messages,
       temperature: Number(temperature) || 0.1,
-      max_tokens: Number(maxTokens) || 1000,
+      max_tokens: Number(maxTokens) || 3000,
       ...(responseFormat ? { response_format: responseFormat } : {}),
       // Function-calling fields are forwarded verbatim (the client builds
       // the tool schemas). This is what makes the agent tool-loop work in

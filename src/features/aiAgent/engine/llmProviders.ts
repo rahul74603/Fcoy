@@ -53,7 +53,7 @@ async function groqViaBackend(opts: GroqOpts): Promise<any> {
       ...(m.name ? { name: m.name } : {}),
     })),
     temperature: opts.temperature ?? 0.1,
-    maxTokens: opts.maxTokens ?? 1200,
+    maxTokens: opts.maxTokens ?? 3000,
   };
   if (opts.tools) { payload.tools = opts.tools; payload.toolChoice = 'auto'; }
   try {
@@ -70,7 +70,7 @@ async function groqViaBrowserKey(key: string, opts: GroqOpts): Promise<any> {
     model: AI_CONFIG.groqModel,
     messages: opts.messages,
     temperature: opts.temperature ?? 0.1,
-    max_tokens: opts.maxTokens ?? 1200,
+    max_tokens: opts.maxTokens ?? 3000,
   };
   if (opts.tools) { body.tools = opts.tools; body.tool_choice = 'auto'; }
   const res = await fetch(GROQ_URL, {
@@ -127,7 +127,7 @@ const GEMINI_FALLBACKS = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5
 
 async function geminiViaBackend(contents: any[], systemInstruction: string): Promise<any> {
   try {
-    const data: any = await backendCallGemini({ contents, generationConfig: { temperature: 0.1, maxOutputTokens: 1200 }, systemInstruction: { parts: [{ text: systemInstruction }] } } as any);
+    const data: any = await backendCallGemini({ contents, generationConfig: { temperature: 0.1, maxOutputTokens: 3000 }, systemInstruction: { parts: [{ text: systemInstruction }] } } as any);
     if (data?.candidates?.[0]?.content?.parts) return data;
     // If backend returned a normalized text payload
     if (typeof data?.text === 'string') {
@@ -157,7 +157,7 @@ export async function chatGemini(contents: any[], systemInstruction: string, _to
             body: JSON.stringify({
               contents,
               systemInstruction: { parts: [{ text: systemInstruction }] },
-              generationConfig: { temperature: 0.1, maxOutputTokens: 1200 },
+              generationConfig: { temperature: 0.1, maxOutputTokens: 3000 },
             }),
           });
           if (res.status === 429) { await sleep(600); continue; }
