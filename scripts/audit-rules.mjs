@@ -181,6 +181,19 @@ check(/msg\?\.reasoning/.test(loopSrc), 'agentLoop falls back to the reasoning f
 check(!/msg\.content\?\.trim\(\) \|\| fastPathHelp/.test(loopSrc),
   'agentLoop no longer reads content directly at the Groq exit');
 
+// Retired models must not sit at the front of the ladder — every request
+// would burn a 404 round trip before reaching a live model.
+const fo = read('functions/aiFailover.mjs');
+const ladder = fo.slice(fo.indexOf('groqModelLadder'), fo.indexOf('geminiModelLadder'));
+const live = ladder.indexOf("'openai/gpt-oss-120b'");
+const dead = ladder.indexOf("'llama-3.3-70b-versatile'");
+check(live > 0 && dead > 0 && live < dead,
+  'the verified-live Groq model is ahead of the retired ones');
+check(!/\|\| 'llama-3\.3-70b-versatile'/.test(read('functions/index.js')),
+  'server default model is not the retired one');
+check(!/\|\| 'llama-3\.3-70b-versatile'/.test(read('src/features/aiAgent/config/ai.config.ts')),
+  'client default model is not the retired one');
+
 // ── AI KEY PLACEHOLDERS ──
 // A deploy resolves every declared secret, so projects that never used AI
 // must store a placeholder to deploy at all. That placeholder must never be

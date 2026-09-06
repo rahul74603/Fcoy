@@ -126,7 +126,10 @@ const PINECONE_API_KEY  = defineSecret('PINECONE_API_KEY');
 const PINECONE_HOST     = defineSecret('PINECONE_HOST');
 
 // Non-secret runtime config (defaults are safe).
-const GROQ_MODEL   = process.env.GROQ_MODEL   || 'llama-3.3-70b-versatile';
+// Verified live by scripts/check-ai-keys.mjs. llama-3.3-70b-versatile is
+// RETIRED on Groq and 404s on every key; as the ladder's first entry it cost
+// a wasted round trip per request.
+const GROQ_MODEL   = process.env.GROQ_MODEL   || 'openai/gpt-oss-120b';
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-flash-latest';
 // AI assistant is the Commander's tool. Keep server policy explicit.
 const AI_ROLE = (process.env.AI_ALLOWED_ROLE || 'Company Commander').trim();

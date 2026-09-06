@@ -188,7 +188,14 @@ function friendlyError(groqErr: any, gemErr: any): string {
   // the user nothing and makes a configuration gap look like a broken
   // product. Show what still works instead — the offline engine answers most
   // real questions with no AI at all.
-  return `⚠️ Cloud AI abhi available nahi hai.\n\n${fastPathHelp()}`;
+  //
+  // BUT: hiding the cause completely made this undiagnosable. A question
+  // where all 4 tools SUCCEEDED still ended here, and the text said
+  // "available nahi hai" while the keys tested fine. So append the real
+  // technical reason — short, and only the message, never a key.
+  const why = String(gemErr?.message ?? groqErr?.message ?? '').slice(0, 160);
+  return `⚠️ Cloud AI abhi available nahi hai.\n\n${fastPathHelp()}` +
+         (why ? `\n\n---\n_Technical: ${why}_` : '');
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -388,6 +395,14 @@ function msgText(msg: any): string {
       };
 
     } catch (gemErr: any) {
+      // Log BOTH provider errors: the UI deliberately shows a short summary,
+      // but a developer needs the pair to tell "Groq died and Gemini also
+      // died" apart from "Gemini was never reachable".
+      console.error('[agentLoop] both providers failed', {
+        groq: groqError?.message ?? String(groqError ?? ''),
+        gemini: gemErr?.message ?? String(gemErr ?? ''),
+        stepsRun: steps.length,
+      });
       return {
         reply: friendlyError(groqError, gemErr),
         steps, provider: 'none', model: '-', iterations: 0,

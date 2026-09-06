@@ -59,10 +59,16 @@ export async function runGroqFailover(keys, body, callOnce) {
 export function groqModelLadder(preferred) {
   return [
     preferred,
-    'llama-3.3-70b-versatile',
-    'llama-3.1-8b-instant',
+    // VERIFIED LIVE by scripts/check-ai-keys.mjs against all three keys.
+    // Put the known-good model FIRST: llama-3.3-70b-versatile and
+    // llama-3.1-8b-instant are RETIRED and 404 on every key, so keeping them
+    // ahead burned two round trips on every single call before reaching a
+    // working model. On a 6-iteration tool loop that is 12 wasted requests.
     'openai/gpt-oss-120b',
     'openai/gpt-oss-20b',
+    // Kept below as future fallbacks in case Groq brings them back.
+    'llama-3.3-70b-versatile',
+    'llama-3.1-8b-instant',
     'meta-llama/llama-4-scout-17b-16e-instruct',
     'meta-llama/llama-4-maverick-17b-128e-instruct',
     'qwen/qwen3-32b',
