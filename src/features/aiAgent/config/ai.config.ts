@@ -48,6 +48,10 @@ export const AI_CONFIG = {
   // vector store). RAG always goes through the server callable functions.
   pineconeKey: '',
   pineconeHost: '',
+  // Only a PREFERENCE. The server walks groqModelLadder() from here, so a
+  // retired name no longer fails the request — it moves to the next model.
+  // (Groq retired llama-3.3-70b-versatile: three valid keys all returned
+  // 404 for it, which looked like a key problem and was not.)
   groqModel: import.meta.env.VITE_GROQ_MODEL || 'llama-3.3-70b-versatile',
   // 'gemini-flash-latest' hamesha current stable flash model par point karta hai.
   // Purane pinned naam (2.0-flash, 2.5-flash-lite) retire ho chuke hain /

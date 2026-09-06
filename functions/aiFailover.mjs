@@ -46,6 +46,31 @@ export async function runGroqFailover(keys, body, callOnce) {
 }
 
 /** Gemini model ladder (pinned first, then fallbacks). */
+/**
+ * Groq retires model names without notice. A pinned name that 404s used to
+ * kill the whole request even though the KEY was perfectly valid — exactly
+ * what the key checker found: three good keys, all reporting
+ * 404 "llama-3.3-70b-versatile not available".
+ *
+ * Gemini already walked a ladder on 404; Groq did not. It does now.
+ * Order: caller's pick first, then current production models, then the
+ * small/fast ones that survive longest.
+ */
+export function groqModelLadder(preferred) {
+  return [
+    preferred,
+    'llama-3.3-70b-versatile',
+    'llama-3.1-8b-instant',
+    'openai/gpt-oss-120b',
+    'openai/gpt-oss-20b',
+    'meta-llama/llama-4-scout-17b-16e-instruct',
+    'meta-llama/llama-4-maverick-17b-128e-instruct',
+    'qwen/qwen3-32b',
+    'moonshotai/kimi-k2-instruct',
+    'gemma2-9b-it',
+  ].filter((v, i, a) => v && a.indexOf(v) === i);
+}
+
 export function geminiModelLadder(preferred) {
   return [preferred, 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite']
     .filter((v, i, a) => v && a.indexOf(v) === i);
@@ -84,4 +109,33 @@ export async function runGeminiFailover(models, keys, callOnce) {
     if (modelBroken) continue;
   }
   return { ok: false, attempts, lastStatus: lastErr?.status ?? null };
+}
+
+/**
+ * Walk models × keys for Groq. `callOnce(model, key)` returns parsed JSON or
+ * throws an Error with `.status`. 404/400 (model gone) → next MODEL;
+ * 429/5xx/network → next KEY. Bounded at models.length × keys.length.
+ */
+export async function runGroqModelFailover(models, keys, callOnce) {
+  const attempts = [];
+  let lastErr = null;
+  for (const model of models) {
+    let modelBroken = false;
+    for (let ki = 0; ki < keys.length; ki += 1) {
+      try {
+        const data = await callOnce(model, keys[ki]);
+        attempts.push({ model, keyIndex: ki, result: 'ok' });
+        return { ok: true, data, attempts };
+      } catch (err) {
+        lastErr = err;
+        const status = err?.status;
+        attempts.push({ model, keyIndex: ki, status: status ?? 'err' });
+        // The model itself is unavailable — no other key will help.
+        if (status === 404 || status === 400) { modelBroken = true; break; }
+        // 429/5xx/network: this key is exhausted, try the next one.
+      }
+    }
+    if (modelBroken) continue;
+  }
+  return { ok: false, attempts, error: lastErr };
 }

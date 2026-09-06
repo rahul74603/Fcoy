@@ -34,6 +34,7 @@ import { defineSecret } from 'firebase-functions/params';
 import * as logger from 'firebase-functions/logger';
 import {
   runGroqFailover, runGeminiFailover, geminiModelLadder,
+  groqModelLadder, runGroqModelFailover,
 } from './aiFailover.mjs';
 import {
   assertCallerIsCommander, normalizeStaffInput, provisionStaff, ProvisioningError,
@@ -270,7 +271,6 @@ export const aiGroq = onCall(
     if (!keys.length) throw safeError('failed-precondition', 'Groq is not configured on the server.');
 
     const body = {
-      model: model || GROQ_MODEL,
       messages,
       temperature: Number(temperature) || 0.1,
       max_tokens: Number(maxTokens) || 1000,
@@ -282,10 +282,17 @@ export const aiGroq = onCall(
       ...(toolChoice ? { tool_choice: toolChoice } : {}),
     };
 
-    // Bounded failover across every configured Groq key: try each once;
-    // on a retryable error (429/5xx/network) move to the next key. Never
-    // loop forever, never log a key.
-    const outcome = await runGroqFailover(keys, body, callGroqOnce);
+    // Bounded failover across MODELS x KEYS.
+    //
+    // Previously this walked keys only, with the model pinned. Groq retires
+    // model names without notice, so a 404 on the pinned model failed the
+    // whole request while every key was fine — the key checker showed
+    // exactly that: three valid keys, all reporting
+    // 404 "llama-3.3-70b-versatile not available".
+    // 404/400 now advances to the next MODEL; 429/5xx advances to the next KEY.
+    const models = groqModelLadder(model || GROQ_MODEL);
+    const outcome = await runGroqModelFailover(models, keys, (m, key) =>
+      callGroqOnce(key, { ...body, model: m }));
     if (!outcome.ok) {
       logger.warn('Groq all attempts failed', { attempts: outcome.attempts });
       throw safeError('unavailable', 'All Groq providers failed.');

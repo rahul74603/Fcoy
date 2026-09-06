@@ -156,6 +156,17 @@ for (const f of ['functions/index.js', 'functions/backup.mjs']) {
   check(!/getStorage\(\)/.test(src), `${f}: no bare getStorage() call`);
 }
 
+// ── MODEL LADDERS ──
+// A retired model name must never fail a request while the keys are valid.
+const failover = read('functions/aiFailover.mjs');
+check(/export function groqModelLadder/.test(failover), 'Groq has a model ladder');
+check(/export function geminiModelLadder/.test(failover), 'Gemini has a model ladder');
+check(/export async function runGroqModelFailover/.test(failover),
+  'Groq walks models x keys, not keys alone');
+const fnI = read('functions/index.js');
+check(/runGroqModelFailover\(models, keys/.test(fnI),
+  'aiGroq uses the model-aware failover');
+
 // ── AI KEY PLACEHOLDERS ──
 // A deploy resolves every declared secret, so projects that never used AI
 // must store a placeholder to deploy at all. That placeholder must never be

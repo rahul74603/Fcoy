@@ -19,7 +19,18 @@
 // Any key you leave unset is simply reported as NOT SET.
 // ═══════════════════════════════════════════════════════════════════════
 
-const GROQ_MODEL = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
+// Same ladder as functions/aiFailover.mjs groqModelLadder(). A retired model
+// must not be reported as a bad key — that is what happened the first time.
+const GROQ_MODELS = [
+  process.env.GROQ_MODEL,
+  'llama-3.3-70b-versatile',
+  'llama-3.1-8b-instant',
+  'openai/gpt-oss-120b',
+  'openai/gpt-oss-20b',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'qwen/qwen3-32b',
+  'gemma2-9b-it',
+].filter((v, i, a) => v && a.indexOf(v) === i);
 // The function tries a ladder; check the same first rungs.
 const GEMINI_MODELS = ['gemini-flash-latest', 'gemini-2.0-flash', 'gemini-1.5-flash'];
 
@@ -41,30 +52,36 @@ async function testGroq(label, key) {
   if (!key || !key.trim()) return skip(`${label}`);
   if (isPlaceholder(key)) return warn(`PLACEHOLDER   ${label} = "${key.trim()}" — treated as not configured`);
 
-  try {
-    const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${key.trim()}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: GROQ_MODEL,
-        messages: [{ role: 'user', content: 'reply with the single word: ok' }],
-        max_tokens: 5,
-      }),
-    });
-    const body = await r.text();
-    if (r.ok) {
-      anyGroq = true;
-      let reply = '';
-      try { reply = JSON.parse(body)?.choices?.[0]?.message?.content?.trim() ?? ''; } catch { /* ignore */ }
-      return ok(`${label}  ${mask(key.trim())}  → model replied "${reply || '(empty)'}"`);
+  const k = key.trim();
+  const gone = [];
+  for (const model of GROQ_MODELS) {
+    try {
+      const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${k}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: 'reply with the single word: ok' }],
+          max_tokens: 5,
+        }),
+      });
+      const body = await r.text();
+      if (r.ok) {
+        anyGroq = true;
+        let reply = '';
+        try { reply = JSON.parse(body)?.choices?.[0]?.message?.content?.trim() ?? ''; } catch { /* ignore */ }
+        const note = gone.length ? `  ${DIM}(retired: ${gone.join(', ')})${OFF}` : '';
+        return ok(`${label}  ${mask(k)}  → ${model} replied "${reply || '(empty)'}"${note}`);
+      }
+      if (r.status === 401 || r.status === 403) return bad(`${label}  ${mask(k)}  → ${r.status} INVALID KEY`);
+      if (r.status === 429) { anyGroq = true; return warn(`RATE LIMITED  ${label}  ${mask(k)}  → 429 on ${model} (key VALID, quota hit)`); }
+      if (r.status === 404 || r.status === 400) { gone.push(model); continue; }
+      return bad(`${label}  ${mask(k)}  → HTTP ${r.status}: ${body.slice(0, 140)}`);
+    } catch (e) {
+      return bad(`${label}  → network error: ${String(e.message || e).slice(0, 120)}`);
     }
-    if (r.status === 401) return bad(`${label}  ${mask(key.trim())}  → 401 INVALID KEY (revoked or mistyped)`);
-    if (r.status === 429) { anyGroq = true; return warn(`RATE LIMITED  ${label}  ${mask(key.trim())}  → 429 (key is VALID, quota hit)`); }
-    if (r.status === 404) return bad(`${label}  ${mask(key.trim())}  → 404 model "${GROQ_MODEL}" not available to this key`);
-    return bad(`${label}  ${mask(key.trim())}  → HTTP ${r.status}: ${body.slice(0, 140)}`);
-  } catch (e) {
-    return bad(`${label}  → network error: ${String(e.message || e).slice(0, 120)}`);
   }
+  return bad(`${label}  ${mask(k)}  → key looks fine but NO model accepted it (all retired?): ${gone.join(', ')}`);
 }
 
 async function testGemini(label, key) {
