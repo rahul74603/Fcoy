@@ -167,6 +167,11 @@ const fnI = read('functions/index.js');
 check(/runGroqModelFailover\(models, keys/.test(fnI),
   'aiGroq uses the model-aware failover');
 
+// Reasoning models can answer in `reasoning` with `content` empty; a blank
+// reply would look like a failure when the call actually worked.
+check(/msg\.reasoning/.test(fnI),
+  'aiGroq falls back to the reasoning field when content is empty');
+
 // ── AI KEY PLACEHOLDERS ──
 // A deploy resolves every declared secret, so projects that never used AI
 // must store a placeholder to deploy at all. That placeholder must never be

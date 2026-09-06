@@ -299,18 +299,23 @@ export const aiGroq = onCall(
     }
     const data = outcome.data;
     const msg = data?.choices?.[0]?.message ?? {};
-    // Return the FULL assistant message (content + tool_calls) plus
-    // finish reason so the client agent loop can run tools.
+    // Reasoning models (the gpt-oss-* family the ladder now falls back to)
+    // can put their answer in `reasoning` and leave `content` empty. Without
+    // this the agent would render a blank reply and look broken while the
+    // call actually succeeded. Prefer content, fall back to reasoning.
+    const text = (msg.content && msg.content.trim())
+      ? msg.content
+      : (typeof msg.reasoning === 'string' ? msg.reasoning : '');
     return {
       message: {
         role: 'assistant',
-        content: msg.content ?? '',
+        content: text,
         ...(msg.tool_calls ? { tool_calls: msg.tool_calls } : {}),
       },
       finishReason: data?.choices?.[0]?.finish_reason ?? null,
       model: data?.model || model || GROQ_MODEL,
       // Back-compat: older clients read .content directly.
-      content: msg.content ?? '',
+      content: text,
     };
   },
 );

@@ -62,14 +62,20 @@ async function testGroq(label, key) {
         body: JSON.stringify({
           model,
           messages: [{ role: 'user', content: 'reply with the single word: ok' }],
-          max_tokens: 5,
+          // Reasoning models (gpt-oss-*) spend tokens thinking BEFORE they
+          // emit content. With a tiny budget they return an empty string and
+          // look broken when they are fine, so give them real room.
+          max_tokens: 256,
         }),
       });
       const body = await r.text();
       if (r.ok) {
         anyGroq = true;
         let reply = '';
-        try { reply = JSON.parse(body)?.choices?.[0]?.message?.content?.trim() ?? ''; } catch { /* ignore */ }
+        try {
+          const m = JSON.parse(body)?.choices?.[0]?.message ?? {};
+          reply = (m.content || m.reasoning || '').trim();
+        } catch { /* ignore */ }
         const note = gone.length ? `  ${DIM}(retired: ${gone.join(', ')})${OFF}` : '';
         return ok(`${label}  ${mask(k)}  → ${model} replied "${reply || '(empty)'}"${note}`);
       }
