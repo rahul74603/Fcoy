@@ -1,6 +1,10 @@
 // ═══════════════════════════════════════════════════════════
 // AUDIT LOG SCREEN (Lekha-Jokha Register)
-// CC only — who changed what, when
+// CC + Clerk — who changed what, when.
+//
+// This is now the ONLY activity register. "Today Special" asked the same
+// question ("kisne kya kiya") from a different collection and produced 6-7
+// entries for one real action, so it was removed. One action = one line here.
 // ═══════════════════════════════════════════════════════════
 
 import React, { useState, useEffect, useMemo } from 'react';
@@ -8,6 +12,67 @@ import {
   FileText, Search, Loader2, RefreshCw, Filter, Download,
 } from 'lucide-react';
 import { getAuditLogs, type AuditLogEntry } from '../../../services/auditLog.service';
+import { displayActor } from '../../../utils/actorName';
+
+// Firestore collection names are developer jargon. Show a human label so the
+// register reads like a register, not a database dump.
+const MODULE_LABELS: Record<string, string> = {
+  trainees: 'Trainee Record',
+  absentRecords: 'Absent / Leave',
+  medicalRecords: 'Medical',
+  staff_leave: 'Staff Leave',
+  staff_attendance: 'Staff Attendance',
+  staff_duty: 'Staff Duty',
+  relegations: 'Relegation',
+  training_tests: 'Test Record',
+  fptRecords: 'FPT / Firing',
+  weeklyTestRecords: 'Weekly Test',
+  batches: 'Batch',
+  users: 'User Account',
+  traineeUpdates: 'Trainee Update',
+  traineeNotices: 'Notice',
+  traineeFiles: 'File',
+  traineeAccounts: 'Trainee Login',
+  mess_fund_expenses: 'Mess Fund',
+  training_fund_expenses: 'Training Fund',
+  general_fund_expenses: 'General Fund',
+  company_assets_expenses: 'Company Assets',
+  vendors: 'Vendor',
+  vendor_payments: 'Vendor Payment',
+  issue_records: 'Kit Issue',
+  stock_ledgers: 'Stock',
+  inspections: 'Inspection',
+  findings: 'Finding',
+  subscription: 'Subscription',
+};
+const moduleLabel = (c?: string) =>
+  (c && MODULE_LABELS[c]) || (c ? c.replace(/_/g, ' ') : '—');
+
+const fmtDate = (iso?: string) => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '—'
+    : d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+};
+const fmtTime = (iso?: string) => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? ''
+    : d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+};
+/** "abhi", "12 min pehle", "3 ghante pehle", "5 din pehle" */
+const timeAgo = (iso?: string) => {
+  if (!iso) return '';
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return '';
+  const mins = Math.floor((Date.now() - t) / 60000);
+  if (mins < 1) return 'abhi';
+  if (mins < 60) return `${mins} min pehle`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs} ghante pehle`;
+  const days = Math.floor(hrs / 24);
+  return `${days} din pehle`;
+};
 
 export const AuditLogScreen: React.FC = () => {
   const [logs, setLogs] = useState<AuditLogEntry[]>([]);
@@ -29,7 +94,13 @@ export const AuditLogScreen: React.FC = () => {
       if (filterAction !== 'All' && l.action !== filterAction) return false;
       if (search) {
         const s = search.toLowerCase();
-        return l.userName.toLowerCase().includes(s) || l.description.toLowerCase().includes(s) || l.collection.toLowerCase().includes(s);
+        // Search the visible text too: users see "Trainee Record", not
+        // "trainees", so searching the raw collection name alone would miss.
+        return (l.userName || '').toLowerCase().includes(s)
+          || (l.description || '').toLowerCase().includes(s)
+          || (l.collection || '').toLowerCase().includes(s)
+          || moduleLabel(l.collection).toLowerCase().includes(s)
+          || (l.userRole || '').toLowerCase().includes(s);
       }
       return true;
     });
@@ -95,20 +166,39 @@ export const AuditLogScreen: React.FC = () => {
           <table className="w-full text-sm">
             <thead className="bg-slate-50 sticky top-0">
               <tr>
-                {['Time', 'User', 'Role', 'Action', 'Collection', 'Description'].map(h => (
+                {['Kab (When)', 'Kisne (Who)', 'Kya kiya (Action)', 'Detail'].map(h => (
                   <th key={h} className="px-3 py-2 text-left text-[9px] font-black text-slate-500 uppercase whitespace-nowrap">{h}</th>
                 ))}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-50">
               {filtered.map((l, i) => (
-                <tr key={l.id || i} className="hover:bg-slate-50">
-                  <td className="px-3 py-2 text-[10px] font-mono text-slate-500 whitespace-nowrap">{l.timestamp ? new Date(l.timestamp).toLocaleString('en-IN') : '—'}</td>
-                  <td className="px-3 py-2 text-[10px] font-bold text-slate-800">{l.userName}</td>
-                  <td className="px-3 py-2 text-[10px] text-slate-500">{l.userRole}</td>
-                  <td className="px-3 py-2"><span className={`text-[9px] font-black px-2 py-0.5 rounded-lg ${actionColors[l.action] || 'bg-slate-100 text-slate-600'}`}>{l.action}</span></td>
-                  <td className="px-3 py-2 text-[10px] font-mono text-slate-600">{l.collection}</td>
-                  <td className="px-3 py-2 text-[10px] text-slate-700 max-w-[300px] truncate">{l.description}</td>
+                <tr key={l.id || i} className="hover:bg-slate-50 align-top">
+                  {/* WHEN — date and clock time split, plus "2 ghante pehle" */}
+                  <td className="px-3 py-2 whitespace-nowrap">
+                    <div className="text-[10px] font-bold text-slate-700">{fmtDate(l.timestamp)}</div>
+                    <div className="text-[10px] font-mono text-slate-500">{fmtTime(l.timestamp)}</div>
+                    <div className="text-[9px] text-slate-400">{timeAgo(l.timestamp)}</div>
+                  </td>
+                  {/* WHO — name, role, and never an email */}
+                  <td className="px-3 py-2">
+                    <div className="text-[10px] font-bold text-slate-800">{displayActor(l.userName)}</div>
+                    <div className="text-[9px] font-semibold text-slate-500 uppercase">{l.userRole || '—'}</div>
+                  </td>
+                  {/* WHAT — action + plain-language module name */}
+                  <td className="px-3 py-2 whitespace-nowrap">
+                    <span className={`text-[9px] font-black px-2 py-0.5 rounded-lg ${actionColors[l.action] || 'bg-slate-100 text-slate-600'}`}>{l.action}</span>
+                    <div className="text-[9px] font-bold text-slate-600 mt-1">{moduleLabel(l.collection)}</div>
+                  </td>
+                  {/* DETAIL — full text, no truncation, with the record id */}
+                  <td className="px-3 py-2">
+                    <div className="text-[11px] text-slate-800 leading-snug">{l.description || '—'}</div>
+                    {l.documentId && (
+                      <div className="text-[9px] font-mono text-slate-400 mt-0.5">
+                        Record: {l.documentId}
+                      </div>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

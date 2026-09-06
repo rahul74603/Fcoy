@@ -335,12 +335,14 @@ export const Sidebar = () => {
           <div className="flex-1 overflow-y-auto py-3 space-y-1 custom-scrollbar">
 
             {/* ═══════════════════════════════════════════════
-                📰 TODAY SPECIAL — sabse upar, har role ko
-                Roz ka lekha-jokha: kaun kaha gaya, kisne kya kiya.
+                📖 LEKHA-JOKHA (AUDIT) — CC aur Clerk ke liye
+                "Today Special" isi ka duplicate tha (wahi sawal:
+                kisne kya kiya), aur ek hi kaam ki 6-7 entry bana
+                deta tha. Usko hata diya; ek hi register rakha —
+                per-action ek line, poori detail ke saath.
             ═══════════════════════════════════════════════ */}
-            <NavItem title="📰 Today Special" icon={Newspaper} path="/today" badge={<NewBadge />} />
-            {user?.role === 'Company Commander' && (
-              <NavItem title="Lekha-Jokha (Audit)" icon={ScrollText} path="/audit-log" />
+            {(user?.role === 'Company Commander' || user?.role === 'Clerk') && (
+              <NavItem title="📖 Lekha-Jokha (Audit)" icon={ScrollText} path="/audit-log" />
             )}
             <div className="mx-4 my-2 h-px bg-military-800" />
 
