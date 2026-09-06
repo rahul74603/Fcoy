@@ -12,6 +12,10 @@
 // ═══════════════════════════════════════════════════════════
 
 import { runQuery, getActiveBatchInfo } from './queryEngine';
+import { getFundBalance, getFinanceSummary } from './financeData';
+import { getTrainee360 } from './trainee360';
+import { resolveTrainee, extractChestNo } from './entityResolve';
+import type { AgentContext } from './agentContext';
 import { findStock } from './stockEngine';
 import { matchCollections, type CollectionDef } from '../knowledge/collectionRegistry';
 
@@ -47,6 +51,7 @@ const ATTN_WORDS: { words: string[]; code: string; label: string }[] = [
 ];
 
 const has = (t: string, ...words: string[]) => words.some(w => t.includes(w));
+const inr = (n: number) => `₹${Math.round(Number(n) || 0).toLocaleString('en-IN')}`;
 
 // ─────────────────────────────────────────────
 // SPELLING NORMALISER
@@ -88,7 +93,10 @@ const LIST_WORDS   = ['list', 'dikhao', 'batao naam', 'sabhi', 'saare', 'names',
 // ─────────────────────────────────────────────
 // MAIN
 // ─────────────────────────────────────────────
-export async function tryFastPath(message: string): Promise<FastResult | null> {
+export async function tryFastPath(
+  message: string,
+  ctx?: AgentContext,
+): Promise<FastResult | null> {
   const t = normalise(message);
 
   // ══════ 0a. BATCH INFO: "batch ka naam kya hai" ══════
@@ -153,6 +161,243 @@ export async function tryFastPath(message: string): Promise<FastResult | null> {
       return {
         reply: `📋 **Aaj ki Attendance** (kul ${total})\n\n${lines}`,
         toolSummary: `trainees grouped by attn: ${total}`,
+      };
+    }
+  }
+
+  // ══════ 0d. PERSON 360: "chest 21 ka detail", "Rahul ka record" ══════
+  // One trainee's complete file: profile, attendance, tests, medical, kit.
+  // Needs ctx to respect the caller's batch scope, so it is skipped when the
+  // screen did not pass one.
+  if (ctx && has(t, 'detail', 'record', 'profile', 'jankari', 'info', 'bare me',
+                 'ka data', 'kaun hai', 'history', 'poora')) {
+    const chest = extractChestNo(t);
+    // Pull a probable name: longest word that is not a keyword.
+    const STOPW = new Set(['detail','record','profile','jankari','info','bare','me','ka','ki','ke',
+      'kaun','hai','history','poora','batao','dikhao','chest','no','number','trainee','ka','sab']);
+    const nameGuess = t.trim().split(/\s+/)
+      .filter(w => w.length > 2 && !STOPW.has(w) && !/^\d+$/.test(w))
+      .sort((a, b) => b.length - a.length)[0];
+    const term = chest ?? nameGuess;
+
+    if (term) {
+      const res = await resolveTrainee(ctx, String(term));
+      if (res.status === 'unique' && res.entity) {
+        const d = await getTrainee360(res.entity);
+        const p = d.profile ?? {};
+        const ATT: Record<string, string> = { P: 'Present', A: 'Absent', L: 'Leave', S: 'Sick', H: 'Hospital', R: 'Rest' };
+        const kit = d.kit?.items?.length
+          ? d.kit.items.map(i => `    └ ${i.item}${i.size ? ` (${i.size})` : ''} × ${i.qty}`).join('\n')
+          : '    └ _koi kit issue nahi_';
+        const med = d.medical?.length
+          ? d.medical.map((m: any) => `    └ ${m.complaint ?? m.diagnosis ?? '—'} (${m.status ?? '—'})`).join('\n')
+          : '    └ _koi medical record nahi_';
+        return {
+          reply: [
+            `👤 **${p.name ?? res.entity.name}** — Chest #${p.chestNo ?? res.entity.chestNo}`,
+            '',
+            `**Personal**`,
+            `• Pita: ${p.fatherName ?? '—'}`,
+            `• State: ${p.state ?? '—'}${p.district ? ` · ${p.district}` : ''}`,
+            `• Platoon: ${p.platoon ?? '—'}${p.section ? ` · Sec ${p.section}` : ''}`,
+            `• Blood: ${p.bloodGroup ?? '—'} · Medical: ${p.medStat ?? '—'}`,
+            '',
+            `**Attendance**`,
+            `• Aaj: **${ATT[d.attendance?.todayCode] ?? d.attendance?.todayCode ?? '—'}**`,
+            `• Absent records: ${d.attendance?.absentRecords ?? 0} · Leave: ${d.attendance?.leaveRecords ?? 0}`,
+            '',
+            `**Performance**`,
+            `• FPT: ${d.performance?.fptStatus ?? '—'}`,
+            `• Weekly tests: ${d.performance?.weeklyTests ?? 0} (pass ${d.performance?.weeklyPass ?? 0})`,
+            d.performance?.latestMarks ? `• Latest: ${d.performance.latestMarks}` : '',
+            '',
+            `**Medical**`,
+            med,
+            '',
+            `**Kit**`,
+            kit,
+          ].filter(Boolean).join('\n'),
+          toolSummary: `trainee360: chest ${p.chestNo ?? res.entity.chestNo}`,
+        };
+      }
+      if (res.status === 'ambiguous' && res.candidates?.length) {
+        return {
+          reply: `🔎 Ek se zyada match mile — kis ke bare me poochh rahe hain?\n\n` +
+                 res.candidates.slice(0, 8).map((c: any) =>
+                   `• #${c.chestNo ?? '—'} ${c.name ?? ''}`).join('\n'),
+          toolSummary: `trainee resolve: ${res.candidates.length} candidates`,
+        };
+      }
+    }
+  }
+
+  // ══════ 0e. ALL FUNDS BALANCE: "sab fund ka balance", "kitna paisa hai" ══════
+  if (has(t, 'fund') && has(t, 'balance', 'sab', 'saare', 'sabhi', 'total', 'overview', 'summary', 'kitna')) {
+    const funds = await getFundBalance();
+    if (funds.length) {
+      const lines = funds.map(f =>
+        `• **${f.fund}**\n` +
+        `    └ Aaya: ${inr(f.collections)} · Kharch: ${inr(f.expenses)}` +
+        (f.recoveries ? ` · Recovery: ${inr(f.recoveries)}` : '') +
+        `\n    └ **Balance: ${inr(f.balance)}**`,
+      ).join('\n');
+      const grand = funds.reduce((a, f) => a + f.balance, 0);
+      return {
+        reply: `💰 **Saare Funds ka Hisaab**\n\n${lines}\n\n**Kul balance: ${inr(grand)}**`,
+        toolSummary: `fund balance: ${funds.length} funds, net ${grand}`,
+      };
+    }
+  }
+
+  // ══════ 0f. SINGLE FUND: "mess fund ka balance" ══════
+  {
+    const FUND_WORDS: [string[], string][] = [
+      [['mess'], 'Mess Fund'],
+      [['training', 'traning'], 'Training Fund'],
+      [['asset', 'company asset'], 'Company Assets Fund'],
+      [['general'], 'General Fund'],
+    ];
+    const hit = FUND_WORDS.find(([w]) => has(t, ...w));
+    if (hit && has(t, 'fund', 'balance', 'kharcha', 'paisa', 'kitna', 'collection', 'hisab')) {
+      const [, fundName] = hit;
+      const rows = await getFundBalance(fundName);
+      const f = rows[0];
+      if (f) {
+        return {
+          reply: [
+            `💰 **${f.fund}**`,
+            '',
+            `• Collection (aaya): **${inr(f.collections)}**`,
+            `• Expense (kharch): **${inr(f.expenses)}**`,
+            f.recoveries ? `• Recovery: **${inr(f.recoveries)}**` : '',
+            '',
+            `**Balance: ${inr(f.balance)}**`,
+          ].filter(Boolean).join('\n'),
+          toolSummary: `${f.fund}: balance ${f.balance}`,
+        };
+      }
+    }
+  }
+
+  // ══════ 0g. FINANCE OVERVIEW: "poora hisab", "finance summary" ══════
+  if (has(t, 'hisab', 'hisaab', 'finance', 'paisa ka', 'accounts')
+      && has(t, 'poora', 'sara', 'saara', 'total', 'summary', 'overview', 'batao', 'sab')) {
+    const f = await getFinanceSummary({ phrase: message });
+    const top = f.topExpenses?.length
+      ? '\n\n**Sabse bade kharche**\n' +
+        f.topExpenses.slice(0, 5).map(e => `• ${e.item} — ${inr(e.amount)}`).join('\n')
+      : '';
+    return {
+      reply: [
+        `📒 **Poora Financial Hisaab**`,
+        '',
+        `• Kul aaya (collections): **${inr(f.totalCollections)}**`,
+        `• Kul kharch (expenses): **${inr(f.totalExpenses)}**`,
+        `• **Net balance: ${inr(f.netBalance)}**`,
+        '',
+        `_Is mahine_ — aaya ${inr(f.monthCollections)} · kharch ${inr(f.monthExpenses)}`,
+        f.pendingPayments ? `⚠️ Pending payments: **${inr(f.pendingPayments)}**` : '',
+      ].filter(Boolean).join('\n') + top,
+      toolSummary: `finance summary: net ${f.netBalance}`,
+    };
+  }
+
+  // ══════ 0h. MEDICAL: "kitne medical unfit", "SHAPE-1 kitne" ══════
+  if (has(t, 'medical', 'shape', 'unfit', 'fit', 'bimar', 'sick list')) {
+    const shape = t.match(/shape[\s-]*([12])/);
+    if (shape) {
+      const want = `SHAPE-${shape[1]}`;
+      const r = await runQuery({ collection: 'trainees', groupBy: 'medStat' });
+      const g = r.groups?.find(x => String(x.value).toUpperCase().includes(want));
+      return {
+        reply: `🩺 **${want}: ${g?.count ?? 0} trainees**`,
+        toolSummary: `trainees medStat=${want}: ${g?.count ?? 0}`,
+      };
+    }
+    const r = await runQuery({ collection: 'trainees', groupBy: 'medStat' });
+    if (r.groups?.length) {
+      const total = r.groups.reduce((a, g) => a + g.count, 0);
+      const lines = r.groups.sort((a, b) => b.count - a.count)
+        .map(g => `• **${g.value}** — ${g.count}`).join('\n');
+      return {
+        reply: `🩺 **Medical Status** (kul ${total})\n\n${lines}`,
+        toolSummary: `trainees grouped by medStat: ${total}`,
+      };
+    }
+  }
+
+  // ══════ 0i. FPT / FIRING / TEST RESULTS ══════
+  if (has(t, 'fpt', 'firing', 'test result', 'weekly test', 'exam', 'pass', 'fail')) {
+    const col = has(t, 'weekly', 'exam') ? 'weeklyTestRecords' : 'fptRecords';
+    const r = await runQuery({ collection: col, groupBy: 'status' });
+    if (r.groups?.length) {
+      const total = r.groups.reduce((a, g) => a + g.count, 0);
+      const lines = r.groups.sort((a, b) => b.count - a.count)
+        .map(g => `• **${g.value || '(blank)'}** — ${g.count}`).join('\n');
+      const label = col === 'fptRecords' ? 'FPT / Firing' : 'Weekly Test';
+      return {
+        reply: `🎯 **${label} Results** (kul ${total})\n\n${lines}`,
+        toolSummary: `${col} grouped by status: ${total}`,
+      };
+    }
+  }
+
+  // ══════ 0j. STAFF: "kitne ustad hain", "staff list" ══════
+  if (has(t, 'ustad', 'instructor', 'staff', 'clerk', 'quarter master', 'karmchari')) {
+    if (has(t, ...COUNT_WORDS, ...LIST_WORDS, 'kaun')) {
+      const r = await runQuery({
+        collection: 'staff',
+        select: ['name', 'rank', 'designation', 'role'],
+        limit: 40,
+      });
+      if (r.totalMatched) {
+        const lines = r.rows.map((x: any) =>
+          `• **${x.name ?? '—'}** ${x.rank ? `(${x.rank})` : ''} ${x.designation ?? x.role ?? ''}`.trim()
+        ).join('\n');
+        return {
+          reply: `👮 **Staff (${r.totalMatched})**\n\n${lines}` +
+                 (r.truncated ? '\n\n_(pehle 40)_' : ''),
+          toolSummary: `staff: ${r.totalMatched}`,
+        };
+      }
+    }
+  }
+
+  // ══════ 0k. STAFF LEAVE: "kitne staff chhutti par hain" ══════
+  if (has(t, 'staff', 'ustad') && has(t, 'chhutti', 'leave', 'avkash')) {
+    const r = await runQuery({ collection: 'staff_leave', groupBy: 'status' });
+    if (r.groups?.length) {
+      const lines = r.groups.map(g => `• **${g.value || '(blank)'}** — ${g.count}`).join('\n');
+      return {
+        reply: `🗓️ **Staff Leave**\n\n${lines}`,
+        toolSummary: `staff_leave grouped by status`,
+      };
+    }
+  }
+
+  // ══════ 0l. RELEGATION ══════
+  if (has(t, 'relegat', 'relegation', 'peeche', 'wapas batch')) {
+    const r = await runQuery({ collection: 'relegations', groupBy: 'status', useActiveBatch: false });
+    if (r.groups?.length) {
+      const total = r.groups.reduce((a, g) => a + g.count, 0);
+      const lines = r.groups.map(g => `• **${g.value || '(blank)'}** — ${g.count}`).join('\n');
+      return {
+        reply: `🔄 **Relegation (kul ${total})**\n\n${lines}`,
+        toolSummary: `relegations: ${total}`,
+      };
+    }
+  }
+
+  // ══════ 0m. KIT ISSUE ══════
+  if (has(t, 'kit') && has(t, ...COUNT_WORDS, 'issue', 'mila', 'diya', 'kisko')) {
+    const r = await runQuery({ collection: 'issue_records', groupBy: 'itemName', useActiveBatch: false });
+    if (r.groups?.length) {
+      const total = r.groups.reduce((a, g) => a + g.count, 0);
+      const lines = r.groups.sort((a, b) => b.count - a.count).slice(0, 15)
+        .map(g => `• **${g.value}** — ${g.count} issue`).join('\n');
+      return {
+        reply: `👟 **Kit Issue (kul ${total} records)**\n\n${lines}`,
+        toolSummary: `issue_records: ${total}`,
       };
     }
   }
@@ -368,24 +613,42 @@ export function fastPathHelp(): string {
   return [
     '🤔 Ye sawaal mai samajh nahi paaya.',
     '',
-    'Ye sab **bina internet/AI ke** turant chalta hai — inme se koi bhi poochh kar dekhein:',
+    'Ye sab **bina internet/AI ke** turant chalta hai:',
     '',
     '**Trainees**',
-    '• `total kitne trainees hain`',
-    '• `kitne absent hain` · `kitne chhutti par hain` · `kitne sick hain`',
+    '• `total kitne trainees hain` · `trainee list dikhao`',
+    '• `kitne absent hain` · `chhutti par kitne` · `kitne sick hain`',
     '• `aaj ki attendance`',
-    '• `state wise trainees` · `platoon wise` · `religion wise` · `blood group wise`',
+    '• `state wise` · `platoon wise` · `religion wise` · `blood group wise`',
     '• `rajasthan ke kitne trainees` (kisi bhi state ka naam)',
-    '• `trainee list dikhao`',
+    '',
+    '**Ek trainee ka poora record**',
+    '• `chest 21 ka detail` · `Rahul ka record`',
+    '  _(personal + attendance + test + medical + kit — sab ek saath)_',
     '',
     '**Batch**',
     '• `batch ka naam kya hai` · `active batch detail`',
     '',
-    '**Stock / Kit**',
-    '• `chair kitni hai` · `M size t-shirt kitni hai` · `poora stock dikhao`',
-    '',
-    '**Paisa**',
-    '• `mess fund me kitna kharcha` · `training fund total`',
+    '**Paisa / Finance**',
+    '• `poora hisab batao` — saare funds ka summary',
+    '• `sab fund ka balance`',
+    '• `mess fund ka balance` · `training fund kitna kharcha`',
     '• `vendor ka kitna paisa baaki hai`',
+    '',
+    '**Stock / Kit**',
+    '• `chair kitni hai` · `M size t-shirt kitni hai`',
+    '• `poora stock dikhao` · `kit kisko issue hua`',
+    '',
+    '**Medical**',
+    '• `medical status` · `SHAPE-1 kitne hain` · `kitne unfit hain`',
+    '',
+    '**Test / Training**',
+    '• `FPT result` · `firing me kitne pass` · `weekly test result`',
+    '',
+    '**Staff**',
+    '• `kitne ustad hain` · `staff list` · `staff chhutti`',
+    '',
+    '**Relegation**',
+    '• `kitne relegate hue`',
   ].join('\n');
 }

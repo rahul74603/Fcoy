@@ -74,6 +74,16 @@ const intents = [
   ['BATCH INFO', 'batch ka naam \u2014 the question that hit the LLM in production'],
   ['BARE ATTENDANCE WORD', '"total upsent" with no verb'],
   ['FULL ATTENDANCE BOARD', '"aaj ki attendance"'],
+  ['PERSON 360', 'one trainee: profile+attendance+test+medical+kit'],
+  ['ALL FUNDS BALANCE', 'every fund, collections vs expenses'],
+  ['SINGLE FUND', 'mess / training / assets / general'],
+  ['FINANCE OVERVIEW', 'poora hisab \u2014 net position'],
+  ['MEDICAL', 'SHAPE split and unfit count'],
+  ['FPT / FIRING', 'test results by status'],
+  ['STAFF', 'ustad / clerk / QM list'],
+  ['STAFF LEAVE', 'staff leave by status'],
+  ['RELEGATION', 'relegation counts'],
+  ['KIT ISSUE', 'issued items'],
   ['GROUP-BY', 'state/platoon/religion wise'],
   ['FILTERED COUNT', '"rajasthan ke kitne trainees"'],
   ['STOCK', 'item and size lookup'],
@@ -94,8 +104,25 @@ check(SRC.includes('export function fastPathHelp'),
 const help = SRC.slice(SRC.indexOf('export function fastPathHelp'));
 check(!/groq|gemini|pinecone|provider/i.test(help),
   'help text never names an AI provider');
-check(help.includes('total kitne trainees hain') && help.includes('batch ka naam kya hai'),
-  'help lists questions that work offline');
+for (const topic of ['total kitne trainees hain', 'batch ka naam kya hai',
+                     'chest 21 ka detail', 'poora hisab batao', 'mess fund ka balance',
+                     'SHAPE-1 kitne hain', 'FPT result', 'kitne ustad hain',
+                     'kitne relegate hue', 'poora stock dikhao']) {
+  check(help.includes(topic), `help offers: ${topic}`);
+}
+
+check(SRC.includes('getFundBalance') && SRC.includes('getFinanceSummary'),
+  'finance answers come from the finance engine, not a model');
+check(SRC.includes('getTrainee360') && SRC.includes('resolveTrainee'),
+  'person answers come from the 360 engine, not a model');
+check(SRC.includes('ctx?: AgentContext'),
+  'person lookups take a context so batch scope is enforced');
+check(/if \(ctx &&/.test(SRC),
+  'person rules are skipped when no context was supplied (no scope guessing)');
+
+const screen = readFileSync(new URL('../src/features/aiAgent/components/AIAgentScreen.tsx', import.meta.url), 'utf8');
+check(/tryFastPath\(userText, fastCtx\)/.test(screen),
+  'the screen passes context into the fast path');
 
 const loop = readFileSync(new URL('../src/features/aiAgent/engine/agentLoop.ts', import.meta.url), 'utf8');
 check(!loop.includes('AI abhi jawab nahi de paa raha'),

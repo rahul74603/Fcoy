@@ -129,8 +129,23 @@ const handleSend = async (userText: string) => {
 
     // ── Layer 2: Fast path — aam sawaal bina AI ke (0 token, instant) ──
     // Agar pattern match na ho to null aata hai aur poora AI agent chalta hai.
+    //
+    // ctx is built HERE (not only for Layer 3) because person lookups
+    // ("chest 21 ka detail") must honour the caller's batch scope — an SO
+    // must not read a batch they are not assigned to. Without ctx the fast
+    // path skips those rules entirely rather than guessing.
     try {
-      const fast = await tryFastPath(userText);
+      const fastCtx = await buildAgentContext(
+        {
+          uid: user?.uid,
+          email: user?.email,
+          name: user?.name ?? user?.displayName,
+          role: user?.role,
+          assignedBatchIds: (user as any)?.assignedBatchIds,
+        },
+        { allBatchesMode: !selectedBatchId },
+      );
+      const fast = await tryFastPath(userText, fastCtx);
       if (fast) {
         addMessage({
           type: "ai",
