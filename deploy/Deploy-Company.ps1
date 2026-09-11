@@ -128,7 +128,11 @@ try {
   # is ever requested on a customer project.
   $bizFns = @(
     'renewSubscription', 'getSubscriptionStatus', 'backfillSubscriptionEndMillis',
-    'createStaffAccount', 'auditStaffLogins', 'repairStaffLogin'
+    'createStaffAccount', 'auditStaffLogins', 'repairStaffLogin',
+    # Backup + batch lifecycle. A customer's data needs the 2 AM daily backup
+    # just as much as the master's — arguably more, since they have no other
+    # copy. These were missing from the list entirely.
+    'scheduledBackup', 'onBatchCreated', 'onBatchClosed'
   )
   $onlyArg = ($bizFns | ForEach-Object { "functions:$_" }) -join ','
 

@@ -652,3 +652,20 @@ export const backfillSubscriptionEndMillis = onCall(
     }
   },
 );
+
+// ───────────────────────────────────────────────────────────────────────
+// BACKUP / BATCH LIFECYCLE  (functions/backup.mjs)
+// ───────────────────────────────────────────────────────────────────────
+// These three were DEPLOYED on the master but never re-exported here, so
+// every `firebase deploy --only functions` reported them as "found in your
+// project but do not exist in your local source code" and offered to DELETE
+// them. Interactively that was survivable (answer No); with
+// --non-interactive the deploy simply aborts — which is why the master's
+// function deploy failed three times in a row while A Coy succeeded.
+//
+// scheduledBackup is the 2 AM daily Firestore backup. Had anyone answered
+// "Yes" to that prompt, backups would have silently stopped.
+//
+// Re-exporting them makes the local source match the project, so the prompt
+// disappears and they deploy and stay deployed like everything else.
+export { onBatchCreated, onBatchClosed, scheduledBackup } from './backup.mjs';

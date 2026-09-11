@@ -203,6 +203,18 @@ check(/AI_KEY_PLACEHOLDERS/.test(fnIdx), 'placeholder AI keys are recognised');
 check(/\.filter\(isRealKey\)/.test(fnIdx),
   'groq/gemini key collection filters out placeholders');
 
+// ── EVERY DEPLOYED FUNCTION MUST BE EXPORTED ──
+// A function that exists in the project but not in index.js makes Firebase
+// offer to DELETE it. With --non-interactive the deploy aborts outright,
+// which is what broke the master's function deploy three times running.
+const idx = read('functions/index.js');
+for (const fn of ['onBatchCreated', 'onBatchClosed', 'scheduledBackup']) {
+  check(new RegExp(`\\b${fn}\\b`).test(idx),
+    `${fn} is exported from index.js (else deploy offers to delete it)`);
+}
+check(/scheduledBackup/.test(read('deploy/Deploy-Company.ps1')),
+  'company apps get the daily backup function too');
+
 // ── AI IS MASTER-ONLY ──
 // `--only functions` pulls in the AI proxies, and Firebase resolves every
 // secret they declare - which made a company release stop and prompt for
