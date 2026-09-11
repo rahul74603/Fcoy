@@ -51,3 +51,14 @@ dist/
 # Company deploy ke local secrets + logs (kabhi git me nahi)
 deploy/bridges/
 deploy/logs/
+
+# ── FIREBASE ADMIN SERVICE ACCOUNT KEYS — NEVER COMMIT ──
+# These grant FULL admin access to a Firebase project: read/write every
+# document, bypass all security rules, create and delete users. A leaked
+# one cannot be "fixed" by changing a password — the key must be revoked
+# in the console. They are only ever needed on a trusted server, never in
+# this repo and never in a build.
+*serviceaccount*.json
+*service-account*.json
+*-adminsdk-*.json
+serviceAccountKey.json
