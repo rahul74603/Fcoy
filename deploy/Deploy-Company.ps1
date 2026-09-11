@@ -80,6 +80,12 @@ VITE_SUBSCRIPTION_ENABLED=false
 # must never ship a key in its bundle - the deployed Cloud Functions hold
 # them server-side.
 VITE_AI_ALLOW_BROWSER_KEYS=false
+
+# The AI assistant is MASTER-ONLY. It needs Groq/Gemini/Pinecone secrets in
+# Secret Manager, and a company deploy would stop and interactively prompt
+# for seven keys the customer does not have - a release could not run
+# unattended. OFF here hides the sidebar entry and redirects /ai-agent.
+VITE_AI_ENABLED=false
 "@
 Set-Content -Path $envPath -Value $envContent -Encoding ascii -ErrorAction Stop
 Write-Host "[OK] .env ($Code ke Firebase keys se) likh diya" -ForegroundColor Green
@@ -114,8 +120,31 @@ try {
   # Functions are deployed separately and are allowed to fail without killing
   # the release: they need the Blaze plan, and a company on Spark should still
   # get the app + rules rather than nothing at all.
-  Write-Host ">> firebase deploy functions ($projId)..." -ForegroundColor Yellow
-  firebase deploy --only functions --project $projId
+  # Deploy ONLY the business callables. `--only functions` would include
+  # aiGroq/aiGemini/aiPinecone*, and Firebase resolves EVERY declared secret
+  # for the functions being deployed - which is what made the release stop
+  # and prompt for GROQ_API_KEY, GEMINI_API_KEY, PINECONE_HOST and four more.
+  # Naming the functions keeps the AI proxies out entirely, so no AI secret
+  # is ever requested on a customer project.
+  $bizFns = @(
+    'renewSubscription', 'getSubscriptionStatus', 'backfillSubscriptionEndMillis',
+    'createStaffAccount', 'auditStaffLogins', 'repairStaffLogin'
+  )
+  $onlyArg = ($bizFns | ForEach-Object { "functions:$_" }) -join ','
+
+  # Cloud Build is flaky on a cold project (first deploy enables half a dozen
+  # APIs). A plain retry almost always succeeds, so try up to 3 times.
+  $fnOk = $false
+  for ($attempt = 1; $attempt -le 3; $attempt++) {
+    Write-Host ">> firebase deploy functions ($projId) - attempt $attempt/3..." -ForegroundColor Yellow
+    firebase deploy --only $onlyArg --project $projId --non-interactive
+    if ($LASTEXITCODE -eq 0) { $fnOk = $true; break }
+    if ($attempt -lt 3) {
+      Write-Host "  [!] attempt $attempt fail - 20s baad retry..." -ForegroundColor DarkYellow
+      Start-Sleep -Seconds 20
+    }
+  }
+  if (-not $fnOk) { $LASTEXITCODE = 1 } else { $LASTEXITCODE = 0 }
   if ($LASTEXITCODE -ne 0) {
     Write-Host "  [!] FUNCTIONS DEPLOY FAIL - app aur rules deploy ho gaye hain." -ForegroundColor Yellow
     Write-Host "      Iske bina ye kaam NAHI karenge:" -ForegroundColor Yellow

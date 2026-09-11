@@ -97,8 +97,19 @@ if ($doMaster) {
       Log '  [OK] MASTER hosting + rules deployed -> https://training-command-erp.web.app' 'Green'
       # Functions are a separate step: they can fail on secrets/Blaze without
       # that meaning the release failed.
-      cmd /c 'firebase deploy --only functions 2>&1'
-      if ($LASTEXITCODE -ne 0) {
+      #
+      # RETRY: the master hit "Cannot determine backend specification.
+      # Timeout after 10000" on two consecutive runs. That is the analyzer
+      # timing out while loading the source, not a code fault - the same
+      # source deploys fine on a retry. Three attempts with a pause.
+      $mFnOk = $false
+      for ($mAttempt = 1; $mAttempt -le 3; $mAttempt++) {
+        Log ("  functions deploy attempt " + $mAttempt + "/3...") 'DarkGray'
+        cmd /c 'firebase deploy --only functions --non-interactive 2>&1'
+        if ($LASTEXITCODE -eq 0) { $mFnOk = $true; break }
+        if ($mAttempt -lt 3) { Log '  [!] fail - 20s baad retry...' 'DarkYellow'; Start-Sleep -Seconds 20 }
+      }
+      if (-not $mFnOk) {
         $results['MASTER'] = 'OK (functions FAIL)'
         Log '  [!] MASTER functions deploy FAIL - app aur rules live hain, callables purane hain.' 'Yellow'
         Log '      Renewal / staff-login-repair / AI iske bina purane version par chalenge.' 'Yellow'

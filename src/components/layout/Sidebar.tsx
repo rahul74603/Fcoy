@@ -15,6 +15,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { useBatch } from '../../contexts/BatchContext';
 import { SUBSCRIPTION_ENABLED } from '../../features/subscription/subscription.config';
+import { AI_ENABLED } from '../../features/aiAgent/config/ai.config';
 
 export const Sidebar = () => {
   const navigate = useNavigate();
@@ -359,7 +360,7 @@ export const Sidebar = () => {
                   bgColor="bg-amber-900/30"
                 />
                 <NavItem title="Commander Dashboard" icon={LayoutDashboard} path="/commander" />
-                <AINavItem />
+                {AI_ENABLED && <AINavItem />}
                 <NavGroup
                   title="Batch Command"
                   icon={Layers}

@@ -203,6 +203,23 @@ check(/AI_KEY_PLACEHOLDERS/.test(fnIdx), 'placeholder AI keys are recognised');
 check(/\.filter\(isRealKey\)/.test(fnIdx),
   'groq/gemini key collection filters out placeholders');
 
+// ── AI IS MASTER-ONLY ──
+// `--only functions` pulls in the AI proxies, and Firebase resolves every
+// secret they declare - which made a company release stop and prompt for
+// seven API keys the customer does not have.
+const depCo0 = read('deploy/Deploy-Company.ps1');
+check(/VITE_AI_ENABLED=false/.test(depCo0), 'company builds disable the AI assistant');
+check(!/--only functions --project/.test(depCo0),
+  'company deploy does not deploy ALL functions (would prompt for AI secrets)');
+check(/renewSubscription[\s\S]{0,200}repairStaffLogin/.test(depCo0),
+  'company deploy names the business callables explicitly');
+check(/attempt/.test(depCo0) && /Start-Sleep/.test(depCo0),
+  'company function deploy retries on transient Cloud Build failure');
+check(/mAttempt/.test(read('deploy/Update-AllApps.ps1')),
+  'master function deploy retries too');
+const aiCfg = read('src/features/aiAgent/config/ai.config.ts');
+check(/export const AI_ENABLED/.test(aiCfg), 'AI_ENABLED flag exists');
+
 // ── MULTI-APP ROLLOUT ──
 // One command must push the SAME features and rules to every company app.
 // The two deploy scripts previously shipped hosting only (master) and
@@ -211,8 +228,8 @@ const depCo = read('deploy/Deploy-Company.ps1');
 const depAll = read('deploy/Update-AllApps.ps1');
 check(/--only hosting,firestore,storage/.test(depCo),
   'company deploy ships hosting + firestore + storage rules');
-check(/--only functions --project \$projId/.test(depCo),
-  'company deploy ships Cloud Functions (renewal / login repair)');
+check(/--only \$onlyArg --project \$projId/.test(depCo),
+  'company deploy ships the business Cloud Functions (renewal / login repair)');
 check(/--only hosting,firestore,storage/.test(depAll),
   'master deploy ships rules, not just hosting');
 check(/--only functions/.test(depAll), 'master deploy ships functions');

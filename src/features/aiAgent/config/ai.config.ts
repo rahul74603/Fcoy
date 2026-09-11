@@ -31,6 +31,21 @@ const envList = (base: string, count = 5): string[] => {
   return values;
 };
 
+/**
+ * MASTER-ONLY FEATURE SWITCH.
+ *
+ * The AI assistant needs Groq/Gemini/Pinecone secrets in Secret Manager. A
+ * company deploy therefore stopped and interactively PROMPTED for seven keys
+ * the customer does not have — a release could not run unattended.
+ *
+ * Default is ON so the master keeps working with no .env change; company
+ * builds set VITE_AI_ENABLED=false (Deploy-Company.ps1 writes it).
+ * When off: sidebar entry hidden, /ai-agent redirects, and no AI secret is
+ * ever requested at deploy time.
+ */
+export const AI_ENABLED: boolean =
+  import.meta.env.VITE_AI_ENABLED !== 'false';
+
 export const AI_CONFIG = {
   // Optional REST-style proxy URL (alternative deployment). The PRIMARY
   // production path is Firebase Callable Functions (see aiBackend.client.ts),

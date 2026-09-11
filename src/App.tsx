@@ -21,6 +21,7 @@ import { SubscriptionScreen } from './features/subscription/SubscriptionScreen';
 import { DevPracticeScreen } from './features/developer/DevPracticeScreen';
 import { CompanyMonitorScreen } from './features/developer/CompanyMonitorScreen';
 import { SUBSCRIPTION_ENABLED } from './features/subscription/subscription.config';
+import { AI_ENABLED } from './features/aiAgent/config/ai.config';
 
 // --- Dashboards ---
 import { CompanyCommanderDashboard } from './features/dashboard/CompanyCommanderDashboard';
@@ -214,7 +215,7 @@ function App() {
               {/* ════════════════════════════════
                   AI AGENT
               ════════════════════════════════ */}
-              <Route path="/ai-agent" element={<ProtectedRoute allowedRoles={['Company Commander']}><EnterpriseLayout><AIAgentScreen /></EnterpriseLayout></ProtectedRoute>} />
+              <Route path="/ai-agent" element={AI_ENABLED ? (<ProtectedRoute allowedRoles={['Company Commander']}><EnterpriseLayout><AIAgentScreen /></EnterpriseLayout></ProtectedRoute>) : (<Navigate to="/dashboard" replace />)} />
               <Route path="/schema-generator" element={<ProtectedRoute allowedRoles={['Company Commander']}><EnterpriseLayout><AIAgentScreen /></EnterpriseLayout></ProtectedRoute>} />
 
               {/* ════════════════════════════════
