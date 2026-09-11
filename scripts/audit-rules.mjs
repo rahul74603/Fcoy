@@ -229,6 +229,22 @@ const sidebar = read('src/components/layout/Sidebar.tsx');
 check(/user\?\.isDeveloper &&/.test(sidebar),
   'developer section is gated on isDeveloper');
 
+// ── MASTER SYNC ACCOUNT ──
+// The Owner Panel pushes the licence into each company app as a dedicated
+// sync user. That path must exist, must NOT be the CC, and the flag that
+// grants it must be un-self-grantable.
+const subB = fsRules.match(/match \/subscription\/\{docId\}[\s\S]*?\n    \}/);
+check(!!subB && /isMasterSync\(\)/.test(subB[0]),
+  'master sync can write subscription/current');
+check(!!subB && !/isCC\(\)/.test(subB[0]),
+  'a Company Commander still cannot write the licence');
+const puf = fsRules.match(/function protectedUserFieldsUnchanged\(\)[\s\S]*?\n    \}/);
+check(!!puf && /isMasterSync/.test(puf[0]),
+  'isMasterSync is a protected field (cannot be self-granted)');
+const histB2 = fsRules.match(/match \/subscriptionHistory\/\{id\}[\s\S]*?\n    \}/);
+check(!!histB2 && /allow update, delete: if false/.test(histB2[0]),
+  'billing history stays append-only even for the sync account');
+
 // ── UI MUST MATCH THE RULES ──
 // The rules let an EXPIRED company read its data and renew while denying
 // mutations. If SubscriptionGate hard-locks on 'expired' the UI contradicts

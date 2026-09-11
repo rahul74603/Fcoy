@@ -335,6 +335,43 @@ describe('Firestore rules', () => {
       await assert.isRejected(
         authedDb(testEnv, CC).doc('subscription/current').delete());
     });
+    // ── MASTER SYNC ACCOUNT ──
+    // The Owner Panel pushes the licence into each company app by signing in
+    // as this account. Locking subscription/current to callable-only broke
+    // that push ("Sync FAIL"), so a narrow, tamper-proof exception exists.
+    it('master sync account CAN write the licence', async () => {
+      await adminDb(testEnv).doc('users/syncUid').set({
+        name: 'Master Sync', email: 'sync@master.com', role: 'Clerk',
+        isActive: true, isMasterSync: true,
+      });
+      const SYNC = { uid: 'syncUid', email: 'sync@master.com' };
+      await adminDb(testEnv).doc('config/firstRun').set({ done: true });
+      await assert.isFulfilled(
+        authedDb(testEnv, SYNC).doc('subscription/current')
+          .set({ planId: 'monthly', endMillis: Date.now() + 86400000 }));
+    });
+    it('master sync CAN append billing history but NOT rewrite it', async () => {
+      await adminDb(testEnv).doc('users/syncUid').set({
+        name: 'Master Sync', email: 'sync@master.com', role: 'Clerk',
+        isActive: true, isMasterSync: true,
+      });
+      const SYNC = { uid: 'syncUid', email: 'sync@master.com' };
+      await assert.isFulfilled(
+        authedDb(testEnv, SYNC).collection('subscriptionHistory')
+          .add({ action: 'MASTER_SYNC', planId: 'monthly' }));
+      await adminDb(testEnv).doc('subscriptionHistory/h9').set({ action: 'RENEWED' });
+      await assert.isRejected(
+        authedDb(testEnv, SYNC).doc('subscriptionHistory/h9').update({ action: 'X' }));
+    });
+    it('a normal user CANNOT grant themselves isMasterSync', async () => {
+      await assert.isRejected(
+        authedDb(testEnv, USTAD).doc('users/ustadUid').update({ isMasterSync: true }));
+    });
+    it('a CC CANNOT grant themselves isMasterSync', async () => {
+      await assert.isRejected(
+        authedDb(testEnv, CC).doc('users/ccUid').update({ isMasterSync: true }));
+    });
+
     it('CC CANNOT rewrite or delete billing history', async () => {
       await adminDb(testEnv).doc('subscriptionHistory/h1').set({ action: 'RENEWED' });
       await assert.isRejected(

@@ -136,6 +136,21 @@ service cloud.firestore {
     // role helpers above already rely on. Access-call limits (10 per
     // single-document request, 20 per batch/transaction) are not at risk:
     // this adds one distinct document to the existing users/ lookup.
+    // ── MASTER SYNC ACCOUNT ──
+    // The master app pushes the licence into each company app by signing in
+    // as a dedicated sync user (companyBridge.api.ts openCompany) and writing
+    // subscription/current. Locking that document to "callable only" closed
+    // the self-renewal hole but ALSO broke that push — the Owner Panel
+    // started reporting "Sync FAIL: Missing or insufficient permissions".
+    //
+    // This is NOT a hole in the earlier fix: a Company Commander still cannot
+    // write the licence. Only an account explicitly flagged isMasterSync in
+    // its own users/{uid} profile can, and that flag is itself protected by
+    // protectedUserFieldsUnchanged() so nobody can grant it to themselves.
+    function isMasterSync() {
+      return userDocExists() && userDoc().isMasterSync == true;
+    }
+
     // ── LICENCE GATE (see canWriteDevData) ──
     // EXPRESSION BUDGET: rules abort at 1000 evaluated expressions per
     // request. The findings/relegations rules already carry very large
@@ -230,7 +245,13 @@ service cloud.firestore {
           && (resource.data.isDeveloper == true) == (request.resource.data.isDeveloper == true)
           && (resource.data.isActive    == false) == (request.resource.data.isActive == false)
           && resource.data.get('assignedBatchIds', []) == request.resource.data.get('assignedBatchIds', [])
-          && resource.data.get('customerId', null) == request.resource.data.get('customerId', null);
+          && resource.data.get('customerId', null) == request.resource.data.get('customerId', null)
+          // isMasterSync lets an account write subscription/current, which is
+          // otherwise callable-only. It must be as tamper-proof as role and
+          // isDeveloper, or the licence lock could be re-opened by simply
+          // granting yourself the flag.
+          && (resource.data.get('isMasterSync', false) == true)
+             == (request.resource.data.get('isMasterSync', false) == true);
     }
 
     // ──────────────────────────────────────────────────────────────────
@@ -706,8 +727,9 @@ service cloud.firestore {
       // Login-time listener (SubscriptionContext). Do not require isStaff()
       // or the green spinner never ends when role bootstrap is still loading.
       allow read: if signedIn();
-      // No client write path. Renewal/extension/cancellation = callable only.
-      allow write: if signedIn() && firstRunOpen();
+      // No CC write path — renewal/extension/cancellation = callable only.
+      // The master sync account is the one exception (see isMasterSync).
+      allow write: if isMasterSync() || (signedIn() && firstRunOpen());
     }
     // Licence history = the billing audit trail. It must not be rewritable by
     // the party being billed, otherwise a tampered renewal can be hidden.
@@ -715,12 +737,13 @@ service cloud.firestore {
     // edit or delete them — not even the CC.
     match /subscriptionHistory/{id} {
       allow read: if isStaff();
-      allow create: if signedIn() && firstRunOpen();
+      allow create: if isMasterSync() || (signedIn() && firstRunOpen());
+      // Still append-only for everyone, including the sync account.
       allow update, delete: if false;
     }
     match /subscriptionPlans/{id} {
       allow read: if isStaff();
-      allow write: if isCC()
+      allow write: if isCC() || isMasterSync()
         || (signedIn() && firstRunOpen());
     }
     // Master-app bridge records (cross-customer). Only CC of the master
