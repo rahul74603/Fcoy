@@ -8,8 +8,11 @@
 #
 # Ye ek hi command me sab kuch update karti hai:
 #   1/3 MASTER app build + deploy   (training-command-erp)
+#       hosting + firestore/storage rules + functions
 #   2/3 companies.json scan         (jinki keys bhari hain = deployed)
 #   3/3 har company app build + deploy  (Deploy-Company.ps1 use hoti hai)
+#       company apps ko WAHI rules + functions milte hain, sirf
+#       master-only features (subscription tooling, dev console) OFF rehte hain
 #
 # Flags (optional):
 #   -Yes            -> confirmation mat poocho
@@ -84,9 +87,25 @@ if ($doMaster) {
   cmd /c 'npm run build 2>&1'
   if ($LASTEXITCODE -ne 0) { $results['MASTER'] = 'FAIL'; Log '  [X] MASTER build FAIL - upar error dekho' 'Red' }
   else {
-    cmd /c 'firebase deploy --only hosting 2>&1'
-    if ($LASTEXITCODE -ne 0) { $results['MASTER'] = 'FAIL'; Log '  [X] MASTER deploy FAIL - upar error dekho' 'Red' }
-    else { $results['MASTER'] = 'OK'; Log '  [OK] MASTER deployed -> https://training-command-erp.web.app' 'Green' }
+    # Was 'hosting' only, which shipped the UI while leaving the security
+    # rules and the callables on whatever was deployed last. That is how the
+    # master ended up running new screens against old rules for days.
+    cmd /c 'firebase deploy --only hosting,firestore,storage 2>&1'
+    if ($LASTEXITCODE -ne 0) { $results['MASTER'] = 'FAIL'; Log '  [X] MASTER hosting/rules deploy FAIL - upar error dekho' 'Red' }
+    else {
+      $results['MASTER'] = 'OK'
+      Log '  [OK] MASTER hosting + rules deployed -> https://training-command-erp.web.app' 'Green'
+      # Functions are a separate step: they can fail on secrets/Blaze without
+      # that meaning the release failed.
+      cmd /c 'firebase deploy --only functions 2>&1'
+      if ($LASTEXITCODE -ne 0) {
+        $results['MASTER'] = 'OK (functions FAIL)'
+        Log '  [!] MASTER functions deploy FAIL - app aur rules live hain, callables purane hain.' 'Yellow'
+        Log '      Renewal / staff-login-repair / AI iske bina purane version par chalenge.' 'Yellow'
+      } else {
+        Log '  [OK] MASTER functions deployed' 'Green'
+      }
+    }
   }
 } else {
   Log ''; Log '>> 1/3 MASTER skip' 'DarkGray'

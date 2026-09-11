@@ -203,6 +203,32 @@ check(/AI_KEY_PLACEHOLDERS/.test(fnIdx), 'placeholder AI keys are recognised');
 check(/\.filter\(isRealKey\)/.test(fnIdx),
   'groq/gemini key collection filters out placeholders');
 
+// ── MULTI-APP ROLLOUT ──
+// One command must push the SAME features and rules to every company app.
+// The two deploy scripts previously shipped hosting only (master) and
+// hosting+firestore (companies), so callables and storage rules drifted.
+const depCo = read('deploy/Deploy-Company.ps1');
+const depAll = read('deploy/Update-AllApps.ps1');
+check(/--only hosting,firestore,storage/.test(depCo),
+  'company deploy ships hosting + firestore + storage rules');
+check(/--only functions --project \$projId/.test(depCo),
+  'company deploy ships Cloud Functions (renewal / login repair)');
+check(/--only hosting,firestore,storage/.test(depAll),
+  'master deploy ships rules, not just hosting');
+check(/--only functions/.test(depAll), 'master deploy ships functions');
+
+// Master-only tooling must never be switched on in a customer build.
+check(/VITE_SUBSCRIPTION_ENABLED=false/.test(depCo),
+  'company builds pin subscription tooling OFF');
+check(/VITE_AI_ALLOW_BROWSER_KEYS=false/.test(depCo),
+  'company builds never ship browser AI keys');
+
+// The developer console is gated on a per-user Firestore flag, so it cannot
+// leak just because a build flag was missed.
+const sidebar = read('src/components/layout/Sidebar.tsx');
+check(/user\?\.isDeveloper &&/.test(sidebar),
+  'developer section is gated on isDeveloper');
+
 // ── UI MUST MATCH THE RULES ──
 // The rules let an EXPIRED company read its data and renew while denying
 // mutations. If SubscriptionGate hard-locks on 'expired' the UI contradicts

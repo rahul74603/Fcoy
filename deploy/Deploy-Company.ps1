@@ -9,7 +9,8 @@
 #   1. deploy\companies.json se <Code> company ki Firebase keys uthata hai
 #   2. .env banata hai (us company ka project)  - ORIGINAL .env ka backup: .env.master.bak
 #   3. npm install (agar zaroori) + npm run build
-#   4. firebase deploy --only hosting,firestore --project <pid>
+#   4. firebase deploy --only hosting,firestore,storage --project <pid>
+#      + firebase deploy --only functions (fail hone par bhi release nahi rukta)
 #   5. .env wapas master pe restore
 #
 # Pehli baar: firebase login (ek hi baar chahiye)
@@ -66,6 +67,19 @@ VITE_FIREBASE_PROJECT_ID=$($company.projectId.Trim())
 VITE_FIREBASE_STORAGE_BUCKET=$($company.storageBucket.Trim())
 VITE_FIREBASE_MESSAGING_SENDER_ID=$($company.messagingSenderId.Trim())
 VITE_FIREBASE_APP_ID=$($company.appId.Trim())
+
+# --- MASTER-ONLY FEATURES: explicitly OFF for a company app ---
+# Subscription/licensing is the MASTER's admin tooling. Left unset it already
+# defaults to false, but pinning it here means a stray value in the master
+# .env can never leak into a customer build.
+#   OFF => no licence gate, no renewal panel, no Company Monitor,
+#          /subscription redirects away, and the sidebar link is hidden.
+VITE_SUBSCRIPTION_ENABLED=false
+
+# Browser-side AI keys are a local-dev convenience only. A customer build
+# must never ship a key in its bundle - the deployed Cloud Functions hold
+# them server-side.
+VITE_AI_ALLOW_BROWSER_KEYS=false
 "@
 Set-Content -Path $envPath -Value $envContent -Encoding ascii -ErrorAction Stop
 Write-Host "[OK] .env ($Code ke Firebase keys se) likh diya" -ForegroundColor Green
@@ -82,9 +96,36 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "Build fail ho gaya - upar error dekho" }
 
   # -- 4. Deploy --
-  Write-Host ">> firebase deploy ($projId)..." -ForegroundColor Yellow
-  firebase deploy --only hosting,firestore --project $projId
-  if ($LASTEXITCODE -ne 0) { throw "firebase deploy fail - 'firebase login' chala hai na? Project me Hosting/Firestore enabled hai?" }
+  # hosting     = the app itself
+  # firestore   = security rules (read-only-when-expired, first-run latch, ...)
+  # storage     = storage.rules (trainee photos, bills)
+  # functions   = renewSubscription / repairStaffLogin / auditStaffLogins /
+  #               createStaffAccount / the AI proxies
+  #
+  # functions and storage were MISSING here. That meant a company app got the
+  # new UI but none of the server side: no way to renew a licence (the rules
+  # now block every client write to subscription/current, so the callable is
+  # the ONLY path), and no way to repair a broken QM/SO login. The customer
+  # would have hit exactly the dead ends we just spent days fixing on master.
+  Write-Host ">> firebase deploy hosting,firestore,storage ($projId)..." -ForegroundColor Yellow
+  firebase deploy --only hosting,firestore,storage --project $projId
+  if ($LASTEXITCODE -ne 0) { throw "firebase deploy fail - 'firebase login' chala hai na? Project me Hosting/Firestore/Storage enabled hai?" }
+
+  # Functions are deployed separately and are allowed to fail without killing
+  # the release: they need the Blaze plan, and a company on Spark should still
+  # get the app + rules rather than nothing at all.
+  Write-Host ">> firebase deploy functions ($projId)..." -ForegroundColor Yellow
+  firebase deploy --only functions --project $projId
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host "  [!] FUNCTIONS DEPLOY FAIL - app aur rules deploy ho gaye hain." -ForegroundColor Yellow
+    Write-Host "      Iske bina ye kaam NAHI karenge:" -ForegroundColor Yellow
+    Write-Host "        - subscription renewal (renewSubscription)" -ForegroundColor Yellow
+    Write-Host "        - staff login repair (repairStaffLogin / auditStaffLogins)" -ForegroundColor Yellow
+    Write-Host "        - naya staff account (createStaffAccount)" -ForegroundColor Yellow
+    Write-Host "      Aam wajah: project Blaze plan par nahi hai, ya AI secrets set nahi hain." -ForegroundColor Yellow
+  } else {
+    Write-Host "  [OK] functions deployed" -ForegroundColor Green
+  }
 
   Write-Host ""
   Write-Host "================  DEPLOY COMPLETE: $($company.name)  ================" -ForegroundColor Green
