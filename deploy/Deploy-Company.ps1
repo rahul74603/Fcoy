@@ -16,8 +16,14 @@
 # Pehli baar: firebase login (ek hi baar chahiye)
 # ===============================================================
 param(
-  [Parameter(Mandatory=$true)][string]$Code
+  [Parameter(Mandatory=$true)][string]$Code,
+  # Functions normally run in Update-AllApps.ps1's final phase. Pass this to
+  # deploy them as part of THIS company's run instead.
+  [switch]$WithFunctions
 )
+
+# Shared helper (alag file - dot-source safe)
+. "$PSScriptRoot\Deploy-Functions.ps1"
 
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
@@ -120,44 +126,16 @@ try {
   # Functions are deployed separately and are allowed to fail without killing
   # the release: they need the Blaze plan, and a company on Spark should still
   # get the app + rules rather than nothing at all.
-  # Deploy ONLY the business callables. `--only functions` would include
-  # aiGroq/aiGemini/aiPinecone*, and Firebase resolves EVERY declared secret
-  # for the functions being deployed - which is what made the release stop
-  # and prompt for GROQ_API_KEY, GEMINI_API_KEY, PINECONE_HOST and four more.
-  # Naming the functions keeps the AI proxies out entirely, so no AI secret
-  # is ever requested on a customer project.
-  $bizFns = @(
-    'renewSubscription', 'getSubscriptionStatus', 'backfillSubscriptionEndMillis',
-    'createStaffAccount', 'auditStaffLogins', 'repairStaffLogin',
-    # Backup + batch lifecycle. A customer's data needs the 2 AM daily backup
-    # just as much as the master's — arguably more, since they have no other
-    # copy. These were missing from the list entirely.
-    'scheduledBackup', 'onBatchCreated', 'onBatchClosed'
-  )
-  $onlyArg = ($bizFns | ForEach-Object { "functions:$_" }) -join ','
-
-  # Cloud Build is flaky on a cold project (first deploy enables half a dozen
-  # APIs). A plain retry almost always succeeds, so try up to 3 times.
-  $fnOk = $false
-  for ($attempt = 1; $attempt -le 3; $attempt++) {
-    Write-Host ">> firebase deploy functions ($projId) - attempt $attempt/3..." -ForegroundColor Yellow
-    firebase deploy --only $onlyArg --project $projId --non-interactive
-    if ($LASTEXITCODE -eq 0) { $fnOk = $true; break }
-    if ($attempt -lt 3) {
-      Write-Host "  [!] attempt $attempt fail - 20s baad retry..." -ForegroundColor DarkYellow
-      Start-Sleep -Seconds 20
+  # NOTE: functions are NOT deployed here.
+  # Update-AllApps.ps1 runs them for every app together in a final retry
+  # phase, so one slow/flaky Cloud Build cannot hold up the hosting+rules
+  # rollout of the remaining companies.
+  # Deploying this company on its own? Use -WithFunctions.
+  if ($WithFunctions) {
+    Deploy-CompanyFunctions -ProjectId $projId
+    if ($LASTEXITCODE -ne 0) {
+      Write-Host "  [!] FUNCTIONS FAIL - app aur rules deploy ho gaye hain." -ForegroundColor Yellow
     }
-  }
-  if (-not $fnOk) { $LASTEXITCODE = 1 } else { $LASTEXITCODE = 0 }
-  if ($LASTEXITCODE -ne 0) {
-    Write-Host "  [!] FUNCTIONS DEPLOY FAIL - app aur rules deploy ho gaye hain." -ForegroundColor Yellow
-    Write-Host "      Iske bina ye kaam NAHI karenge:" -ForegroundColor Yellow
-    Write-Host "        - subscription renewal (renewSubscription)" -ForegroundColor Yellow
-    Write-Host "        - staff login repair (repairStaffLogin / auditStaffLogins)" -ForegroundColor Yellow
-    Write-Host "        - naya staff account (createStaffAccount)" -ForegroundColor Yellow
-    Write-Host "      Aam wajah: project Blaze plan par nahi hai, ya AI secrets set nahi hain." -ForegroundColor Yellow
-  } else {
-    Write-Host "  [OK] functions deployed" -ForegroundColor Green
   }
 
   Write-Host ""

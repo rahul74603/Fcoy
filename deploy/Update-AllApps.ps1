@@ -83,7 +83,7 @@ foreach ($tn in $targets) { $results[$tn] = 'PENDING' }
 
 # -- 1/3 MASTER --
 if ($doMaster) {
-  Section '>> 1/3 MASTER app (training-command-erp) build + deploy...'
+  Section '>> PHASE 1/3  MASTER app - build + hosting/rules deploy...'
   cmd /c 'npm run build 2>&1'
   if ($LASTEXITCODE -ne 0) { $results['MASTER'] = 'FAIL'; Log '  [X] MASTER build FAIL - upar error dekho' 'Red' }
   else {
@@ -95,35 +95,18 @@ if ($doMaster) {
     else {
       $results['MASTER'] = 'OK'
       Log '  [OK] MASTER hosting + rules deployed -> https://training-command-erp.web.app' 'Green'
-      # Functions are a separate step: they can fail on secrets/Blaze without
-      # that meaning the release failed.
-      #
-      # RETRY: the master hit "Cannot determine backend specification.
-      # Timeout after 10000" on two consecutive runs. That is the analyzer
-      # timing out while loading the source, not a code fault - the same
-      # source deploys fine on a retry. Three attempts with a pause.
-      $mFnOk = $false
-      for ($mAttempt = 1; $mAttempt -le 3; $mAttempt++) {
-        Log ("  functions deploy attempt " + $mAttempt + "/3...") 'DarkGray'
-        cmd /c 'firebase deploy --only functions --non-interactive 2>&1'
-        if ($LASTEXITCODE -eq 0) { $mFnOk = $true; break }
-        if ($mAttempt -lt 3) { Log '  [!] fail - 20s baad retry...' 'DarkYellow'; Start-Sleep -Seconds 20 }
-      }
-      if (-not $mFnOk) {
-        $results['MASTER'] = 'OK (functions FAIL)'
-        Log '  [!] MASTER functions deploy FAIL - app aur rules live hain, callables purane hain.' 'Yellow'
-        Log '      Renewal / staff-login-repair / AI iske bina purane version par chalenge.' 'Yellow'
-      } else {
-        Log '  [OK] MASTER functions deployed' 'Green'
-      }
+      # Functions are NOT deployed here. They are the slow, flaky part
+      # (Cloud Build cold starts, analyzer timeouts), so they all run at the
+      # END in one retry phase - see PHASE 3. That way a function hiccup
+      # never delays the hosting/rules rollout of the other apps.
     }
   }
 } else {
-  Log ''; Log '>> 1/3 MASTER skip' 'DarkGray'
+  Log ''; Log '>> PHASE 1/3  MASTER skip' 'DarkGray'
 }
 
 # -- 2/3 + 3/3 Companies --
-Section '>> 2/3 + 3/3 Company apps build + deploy...'
+Section '>> PHASE 2/3  Company apps - build + hosting/rules deploy...'
 if ($targets.Count -eq 0) {
   Log '  (kuch nahi karna - koi company ready nahi)' 'DarkGray'
 }
@@ -135,6 +118,68 @@ foreach ($tn in $targets) {
   else { $results[$tn] = 'OK'; Log ("  [OK] " + $tn + " deployed") 'Green' }
 }
 
+# ══════════════════════════════════════════════════════════════════
+# PHASE 3 - FUNCTIONS (sabse aakhir me, retry ke saath)
+# ══════════════════════════════════════════════════════════════════
+# Functions deploy hi wo hissa hai jo aksar fail hota hai: Cloud Build cold
+# start, analyzer timeout ("Cannot determine backend specification"), naye
+# project par aadha dozen API enable hona. Pehle ye har app ke beech me
+# chalta tha, to ek app ka function hiccup baaki apps ka hosting/rules
+# rollout rok deta tha - aur retry karne ke liye poori script dobara
+# chalani padti thi (har app ka build phir se).
+#
+# Ab: saare apps ka hosting+rules pehle nikal jaata hai, phir yahan sirf
+# functions - har app 3 attempt, 20s gap. Fail hua to sirf ye phase dobara
+# chalao, build repeat nahi hoga.
+Section '>> PHASE 3/3  Functions deploy (retry ke saath)...'
+
+# Shared helper - dono scripts bilkul ek hi logic use karti hain.
+. "$PSScriptRoot\Deploy-Functions.ps1"
+
+$fnResults = @{}
+
+# -- MASTER functions --
+if ($doMaster -and $results['MASTER'] -like 'OK*') {
+  Log ''
+  Log '  --- MASTER functions ---' 'Cyan'
+  $mOk = $false
+  for ($mAttempt = 1; $mAttempt -le 3; $mAttempt++) {
+    Log ("   attempt " + $mAttempt + "/3...") 'DarkGray'
+    cmd /c 'firebase deploy --only functions --non-interactive 2>&1'
+    if ($LASTEXITCODE -eq 0) { $mOk = $true; break }
+    if ($mAttempt -lt 3) { Log '   [!] fail - 20s baad retry...' 'DarkYellow'; Start-Sleep -Seconds 20 }
+  }
+  if ($mOk) { $fnResults['MASTER'] = 'OK'; Log '  [OK] MASTER functions deployed' 'Green' }
+  else {
+    $fnResults['MASTER'] = 'FAIL'
+    $results['MASTER'] = 'OK (functions FAIL)'
+    Log '  [!] MASTER functions FAIL - app aur rules live hain, callables purane hain.' 'Yellow'
+    Log '      Renewal / staff-login-repair iske bina purane version par chalenge.' 'Yellow'
+  }
+}
+
+# -- COMPANY functions --
+foreach ($tn in $targets) {
+  if ($results[$tn] -ne 'OK') {
+    Log ("  --- " + $tn + " functions SKIP (hosting/rules fail hua tha) ---") 'DarkGray'
+    continue
+  }
+  $c = $registry.$tn
+  $pid2 = "$($c.projectId)".Trim()
+  if ([string]::IsNullOrWhiteSpace($pid2)) { continue }
+
+  Log ''
+  Log ("  --- " + $tn + " functions ---") 'Cyan'
+  Deploy-CompanyFunctions -ProjectId $pid2
+  if ($LASTEXITCODE -eq 0) { $fnResults[$tn] = 'OK'; Log ("  [OK] " + $tn + " functions deployed") 'Green' }
+  else {
+    $fnResults[$tn] = 'FAIL'
+    $results[$tn] = 'OK (functions FAIL)'
+    Log ("  [!] " + $tn + " functions FAIL - app aur rules live hain.") 'Yellow'
+    Log '      Renewal / staff-login-repair / daily backup iske bina nahi chalenge.' 'Yellow'
+  }
+}
+
 # -- REPORT CARD --
 Log ''
 Log '================  REPORT CARD  ================' 'Cyan'
@@ -143,7 +188,9 @@ foreach ($k in $results.Keys) {
   $col = 'Gray'
   if ($v -eq 'OK') { $col = 'Green' }
   if ($v -eq 'FAIL') { $col = 'Red' }
-  Log ("  " + $k.PadRight(12) + " : " + $v) $col
+  if ($v -like '*functions FAIL*') { $col = 'Yellow' }
+  $fn = if ($fnResults.ContainsKey($k)) { $fnResults[$k] } else { '-' }
+  Log ("  " + $k.PadRight(12) + " : app/rules " + $v.PadRight(22) + " | functions " + $fn) $col
 }
 $failCount = @($results.Values | Where-Object { $_ -eq 'FAIL' }).Count
 Log ''

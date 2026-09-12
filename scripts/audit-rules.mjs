@@ -212,7 +212,7 @@ for (const fn of ['onBatchCreated', 'onBatchClosed', 'scheduledBackup']) {
   check(new RegExp(`\\b${fn}\\b`).test(idx),
     `${fn} is exported from index.js (else deploy offers to delete it)`);
 }
-check(/scheduledBackup/.test(read('deploy/Deploy-Company.ps1')),
+check(/scheduledBackup/.test(read('deploy/Deploy-Functions.ps1')),
   'company apps get the daily backup function too');
 
 // ── AI IS MASTER-ONLY ──
@@ -223,12 +223,22 @@ const depCo0 = read('deploy/Deploy-Company.ps1');
 check(/VITE_AI_ENABLED=false/.test(depCo0), 'company builds disable the AI assistant');
 check(!/--only functions --project/.test(depCo0),
   'company deploy does not deploy ALL functions (would prompt for AI secrets)');
-check(/renewSubscription[\s\S]{0,200}repairStaffLogin/.test(depCo0),
-  'company deploy names the business callables explicitly');
-check(/attempt/.test(depCo0) && /Start-Sleep/.test(depCo0),
-  'company function deploy retries on transient Cloud Build failure');
-check(/mAttempt/.test(read('deploy/Update-AllApps.ps1')),
-  'master function deploy retries too');
+// The function deploy is the flaky part (Cloud Build cold starts, analyzer
+// timeouts), so it runs LAST for every app in one retry phase. Previously it
+// ran between apps, so one hiccup blocked the rest of the rollout and a retry
+// meant re-running every build.
+const depFn = read('deploy/Deploy-Functions.ps1');
+check(/renewSubscription[\s\S]{0,300}repairStaffLogin/.test(depFn),
+  'shared helper names the business callables explicitly');
+check(/scheduledBackup/.test(depFn), 'shared helper includes the daily backup');
+check(/attempt -le 3/.test(depFn) && /Start-Sleep/.test(depFn),
+  'function deploy retries 3x on transient failure');
+const depAll0 = read('deploy/Update-AllApps.ps1');
+check(/PHASE 3\/3/.test(depAll0), 'functions run in a final phase, not between apps');
+check(/Deploy-Functions\.ps1/.test(depAll0) && /Deploy-Functions\.ps1/.test(depCo0),
+  'both scripts share one function-deploy implementation');
+check(!/--only functions --project/.test(depCo0),
+  'company deploy never uses --only functions (would prompt for AI secrets)');
 const aiCfg = read('src/features/aiAgent/config/ai.config.ts');
 check(/export const AI_ENABLED/.test(aiCfg), 'AI_ENABLED flag exists');
 
@@ -240,7 +250,7 @@ const depCo = read('deploy/Deploy-Company.ps1');
 const depAll = read('deploy/Update-AllApps.ps1');
 check(/--only hosting,firestore,storage/.test(depCo),
   'company deploy ships hosting + firestore + storage rules');
-check(/--only \$onlyArg --project \$projId/.test(depCo),
+check(/--only \$onlyArg --project \$ProjectId/.test(read('deploy/Deploy-Functions.ps1')),
   'company deploy ships the business Cloud Functions (renewal / login repair)');
 check(/--only hosting,firestore,storage/.test(depAll),
   'master deploy ships rules, not just hosting');
