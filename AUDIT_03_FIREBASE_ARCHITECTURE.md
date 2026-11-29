@@ -19,7 +19,7 @@
 | Service | Used? | Purpose |
 |---------|-------|---------|
 | Firebase Auth | ✅ YES | Email/password login, 5 roles |
-| Firestore | ✅ YES | Primary database, 44 collections |
+| Firestore | ✅ YES | Primary database, 75 collections (corrected 2026-11-29 — was "44"; see Collections section) |
 | Firebase Storage | ✅ YES | Document uploads (Aadhaar, certificates) |
 | Cloud Functions | ✅ YES | AI proxy (Groq/Gemini), staff provisioning |
 | Firebase Hosting | ✅ YES | SPA deployment |
@@ -40,7 +40,22 @@
 | `aiPineconeUpsert` | Pinecone vector upsert | CC role check | PINECONE_API_KEY, PINECONE_HOST |
 | `createStaffAccount` | Create Auth + Firestore profile | CC role check (Admin SDK) | None |
 
-## FIRESTORE COLLECTIONS (44)
+> Note (2026-11-29): `functions/backup.mjs` also defines triggers
+> (`onBatchCreated`, `onBatchClosed`, `scheduledBackup`) but is never
+> imported by `functions/index.js`, so no backup ever runs (audit C3).
+
+## FIRESTORE COLLECTIONS (75)
+
+> Corrected 2026-11-29: `firestore.rules` (749 lines) has 78 `match` blocks
+> covering 75 top-level collections. The list below names 59 of them; the 18
+> it omits are `auditLogs`, `batch_progress`, `clearanceRecords`,
+> `disciplineRecords`, `documentVerifications`, `finalResults`,
+> `joiningRecords`, `kitAllocations`, `leaveApplications`, `movementRecords`,
+> `periodAttendance`, `relegations`, `staff_activity_logs`,
+> `traineeAccounts`, `traineeNotices`, `traineeUpdates`, `trainingSessions`,
+> `trainingSyllabus`. Two collections in the list below — `devTools` and
+> `notifications` — have NO rule at all and are therefore default-deny for
+> everyone, including CC/developer (audit H12).
 
 ### Trainee Domain
 `trainees`, `absentRecords`, `medicalRecords`, `fptRecords`, `weeklyTestRecords`
