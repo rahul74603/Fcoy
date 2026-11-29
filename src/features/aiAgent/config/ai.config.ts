@@ -69,12 +69,70 @@ export const AI_CONFIG = {
  */
 export const hasProxy = (): boolean => Boolean(AI_CONFIG.proxyUrl);
 
+// ── Real availability probe (C8) ──────────────────────────────────────
+// The old getAIHealth()/hasAnyCloudAI() just returned the enable flags
+// (default true), so cloud AI was "available" even with no backend, no
+// keys and no deployment — the "no cloud AI" UI could never appear.
+// probeCloudAI() checks reality and caches it for 5 minutes:
+//   1. Both providers disabled → unavailable.
+//   2. Dev browser keys opted in + present → available (no network call).
+//   3. Otherwise → one minimal callable probe via aiBackend.client
+//      (5s timeout). The callable enforces CC-only auth server-side, so
+//      a non-CC user correctly probes as unavailable to them.
+export interface CloudAIProbe {
+  available: boolean;
+  /** 'disabled' | 'dev-keys' | 'backend-ok' | 'backend-ok-gemini-only' |
+   *  'not-authorized' | 'not-configured' | 'backend-unreachable' |
+   *  'backend-error' | 'unknown' */
+  reason: string;
+  probedAt: number;
+}
+
+const PROBE_TTL_MS = 5 * 60 * 1000;
+let probeCache: CloudAIProbe | null = null;
+
+export function getLastCloudAIProbe(): CloudAIProbe | null {
+  return probeCache;
+}
+
+export async function probeCloudAI(force = false): Promise<CloudAIProbe> {
+  if (!force && probeCache && Date.now() - probeCache.probedAt < PROBE_TTL_MS) {
+    return probeCache;
+  }
+  let result: CloudAIProbe;
+  if (!AI_CONFIG.enableGroq && !AI_CONFIG.enableGemini) {
+    result = { available: false, reason: 'disabled', probedAt: Date.now() };
+  } else if (
+    import.meta.env.DEV === true &&
+    import.meta.env.VITE_AI_ALLOW_BROWSER_KEYS === 'true' &&
+    (AI_CONFIG.groqKeys.length > 0 || AI_CONFIG.geminiKeys.length > 0)
+  ) {
+    // Dev-only browser keys present — cloud AI is reachable directly.
+    result = { available: true, reason: 'dev-keys', probedAt: Date.now() };
+  } else {
+    try {
+      // Dynamic import: aiBackend.client imports AI_CONFIG from here, so
+      // a static import would be circular.
+      const { probeBackendAI } = await import('../api/aiBackend.client');
+      const p = await probeBackendAI();
+      result = { available: p.available, reason: p.reason, probedAt: Date.now() };
+    } catch {
+      result = { available: false, reason: 'backend-unreachable', probedAt: Date.now() };
+    }
+  }
+  probeCache = result;
+  return result;
+}
+
 export const getAIHealth = () => ({
   localERP: AI_CONFIG.enableLocalERP,
-  // Cloud providers are considered available when the deployed callable
-  // functions are the path (production) OR a dev opted into browser keys.
+  // Enable flags are INTENT, not availability — real availability is the
+  // cached probe (null until the first probe runs).
   groq: AI_CONFIG.enableGroq,
   gemini: AI_CONFIG.enableGemini,
+  cloudAvailable: probeCache ? probeCache.available : null,
+  cloudProbeReason: probeCache ? probeCache.reason : 'unknown',
+  probedAt: probeCache ? probeCache.probedAt : null,
   // RAG requires server-side Pinecone (callable functions). A browser key is
   // never accepted.
   pinecone: AI_CONFIG.enablePinecone,
@@ -83,7 +141,17 @@ export const getAIHealth = () => ({
   geminiKeys: AI_CONFIG.geminiKeys.length,
 });
 
+/**
+ * Synchronous best-known answer: the cached probe when one exists,
+ * otherwise "available" only in the dev-browser-keys case (keys actually
+ * present + opt-in). In production with no probe yet this is false —
+ * screens must await probeCloudAI() on mount rather than trusting this.
+ */
 export const hasAnyCloudAI = () => {
-  const health = getAIHealth();
-  return health.groq || health.gemini;
+  if (probeCache) return probeCache.available;
+  return (
+    import.meta.env.DEV === true &&
+    import.meta.env.VITE_AI_ALLOW_BROWSER_KEYS === 'true' &&
+    (AI_CONFIG.groqKeys.length > 0 || AI_CONFIG.geminiKeys.length > 0)
+  );
 };
