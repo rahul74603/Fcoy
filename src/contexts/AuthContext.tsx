@@ -12,28 +12,18 @@ import {
 } from 'firebase/firestore';
 import { auth, db } from '../config/firebase';
 import { setDevViewer } from '../utils/devDataFilter';
+import { normalizeRole as canonicalNormalizeRole, ROLE_TRAINEE } from '../config/permissions';
 
 // ─────────────────────────────────────────────
 // TYPES
 // ─────────────────────────────────────────────
-const normalizeRole = (value: unknown): string => {
-  const key = String(value ?? '').trim().toLowerCase();
-  if (key === 'qm' || key === 'quartermaster') return 'Quarter Master';
-  if (key === 'cc' || key === 'commander' || key === 'company commander') return 'Company Commander';
-  if (key === 'clerk') return 'Clerk';
-  if (key === 'ustad' || key === 'instructor') return 'Ustad';
-  if (key === 'so' || key === 'senior officer' || key === 'inspector'
-      || key === 'senior officer / inspector' || key === 'senior officer/inspector')
-    return 'Senior Officer / Inspector';
-  if (key === 'trainee' || key === 'trainee senior' || key === 'course trainee senior'
-      || key === 'senior trainee' || key === 'course trainee' || key === 'cts')
-    return 'Trainee';
-  return String(value ?? 'Unassigned');
-};
+// M12: canonical role mapping lives in config/permissions.ts (single source
+// of truth). This local alias keeps every existing call site unchanged.
+const normalizeRole = canonicalNormalizeRole;
 
 /** Trainee Senior must never enter the developer sandbox — they follow the company active batch. */
 const asDevViewer = (userData: Record<string, unknown>): boolean =>
-  Boolean(userData['isDeveloper'] ?? false) && normalizeRole(userData['role']) !== 'Trainee';
+  Boolean(userData['isDeveloper'] ?? false) && normalizeRole(userData['role']) !== ROLE_TRAINEE;
 
 interface AppUser {
   uid: string;
@@ -113,11 +103,11 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         designation: String(userData['designation'] ?? 'Unassigned'),
         isActive:    userData['isActive'] !== false,
         createdBy:   String(userData['createdBy']   ?? 'Unknown'),
-        isDeveloper: Boolean(userData['isDeveloper'] ?? false) && normalizeRole(userData['role']) !== 'Trainee',
+        isDeveloper: Boolean(userData['isDeveloper'] ?? false) && normalizeRole(userData['role']) !== ROLE_TRAINEE,
         customerId:  userData['customerId'] != null ? String(userData['customerId']) : null,
         assignedBatchIds: Array.isArray(userData["assignedBatchIds"]) ? userData["assignedBatchIds"].map(String) : [],
       });
-      setDevViewer(Boolean(userData['isDeveloper'] ?? false) && normalizeRole(userData['role']) !== 'Trainee');
+      setDevViewer(Boolean(userData['isDeveloper'] ?? false) && normalizeRole(userData['role']) !== ROLE_TRAINEE);
     };
 
     profileUnsubRef.current = onSnapshot(
@@ -299,7 +289,6 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         });
         setDevViewer(asDevViewer(userData));
 
-        console.log('✓ User data refreshed from Firestore');
       } else {
         console.warn('refreshUser: User doc not found in Firestore');
       }
