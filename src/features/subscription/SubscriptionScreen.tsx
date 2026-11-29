@@ -13,6 +13,7 @@ import {
   Zap, ShieldCheck, TrendingDown, PlusCircle, Ban, IndianRupee,
 } from 'lucide-react';
 import OwnerRenewPanel from './components/OwnerRenewPanel';
+import PendingPaymentsPanel from './components/PendingPaymentsPanel';
 import { useAuth } from '../../contexts/AuthContext';
 import {
   SubscriptionPlan, UnitSubscription, SubscriptionHistoryEntry,
@@ -33,7 +34,7 @@ export const SubscriptionScreen = () => {
   const { user } = useAuth();
   const isCommander = user?.role === 'Company Commander';
 
-  const [activeTab, setActiveTab] = useState<'current' | 'plans' | 'history'>('current');
+  const [activeTab, setActiveTab] = useState<'current' | 'plans' | 'history' | 'payments'>('current');
 
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
   const [current, setCurrent] = useState<UnitSubscription | null>(null);
@@ -253,6 +254,7 @@ export const SubscriptionScreen = () => {
         {([
           { key: 'current', label: 'Current Plan',     icon: <ShieldCheck size={13} />  },
           { key: 'plans',   label: 'Plans & Pricing',  icon: <IndianRupee size={13} />  },
+          { key: 'payments', label: 'Pending Payments', icon: <CreditCard size={13} />  },
           { key: 'history', label: 'History',          icon: <History size={13} />      },
         ] as const).map(tab => (
           <button
@@ -579,6 +581,13 @@ export const SubscriptionScreen = () => {
                 </p>
               </div>
             </div>
+          )}
+
+          {/* ════════════════════════════════════ */}
+          {/* TAB: PENDING PAYMENTS (owner-confirms) */}
+          {/* ════════════════════════════════════ */}
+          {activeTab === 'payments' && (
+            <PendingPaymentsPanel onChanged={loadAll} />
           )}
 
           {/* ════════════════════════════════════ */}

@@ -23,6 +23,15 @@
 // manual-owner-confirm) is chosen, a CC can still activate a plan by
 // claiming a payment. The server-side move closes the *arbitrary*
 // endDate/amount hole; it does not prove payment.
+//
+// UPDATE 2026-11-29 — OWNER-CONFIRMS (Sunil's call: no Razorpay, no
+// gateway): the claim-then-activate hole is closed. `activate` / `extend`
+// are now developer-only (except `activate` in the first-run window, where
+// the setup wizard runs). A CC submits a payment claim via
+// `submitPayment` (UTR + plan + mode → `subscriptionPayments/{id}` with
+// status 'pending'); ONLY the developer confirms it (`confirmPayment`,
+// which activates server-side from the catalog) or rejects it
+// (`rejectPayment`). A claimed UTR alone activates nothing any more.
 
 import {
   collection, doc, getDocs, getDoc, setDoc, addDoc,
@@ -32,6 +41,7 @@ import { getFunctions, httpsCallable, connectFunctionsEmulator } from 'firebase/
 import { db, app } from '../../../config/firebase';
 import {
   SubscriptionPlan, UnitSubscription, SubscriptionHistoryEntry,
+  SubscriptionPayment, SubscriptionPaymentStatus,
   HistoryAction, DEFAULT_PLANS,
 } from '../types/subscription.types';
 
@@ -41,6 +51,7 @@ import {
 const PLANS_COL = 'subscriptionPlans';       // subscriptionPlans/{planId}
 const CURRENT_DOC = 'subscription/current';  // subscription/current (server-written only)
 const HISTORY_COL = 'subscriptionHistory';   // subscriptionHistory/{autoId}
+const PAYMENTS_COL = 'subscriptionPayments'; // subscriptionPayments/{autoId} (server-written only)
 
 // ─────────────────────────────────────────────
 // SERVER CALLABLE — manageSubscription
@@ -58,7 +69,8 @@ function functionsInstance() {
 
 export type ManageSubscriptionAction =
   | 'activate' | 'extend' | 'cancel' | 'renewWithOwnerKey' | 'setOwnerKey'
-  | 'initPending' | 'syncFromMaster';
+  | 'initPending' | 'syncFromMaster'
+  | 'submitPayment' | 'confirmPayment' | 'rejectPayment';
 
 export interface ManageSubscriptionRequest {
   action: ManageSubscriptionAction;
@@ -74,11 +86,14 @@ export interface ManageSubscriptionRequest {
   ownerKeySalt?: string;
   ownerKeyAlgo?: string;
   ownerKeyIterations?: number;
+  paymentId?: string;
+  reason?: string;
 }
 
 export interface ManageSubscriptionResult {
   subscription: UnitSubscription | null;
   endDate?: string;
+  payment?: SubscriptionPayment;
 }
 
 /** Call the server-side subscription function. Throws a readable Error. */
@@ -258,8 +273,6 @@ export const fetchHistory = async (max = 50): Promise<SubscriptionHistoryEntry[]
 /** Firestore cleanup helper (plan update ke waqt) */
 export const clearField = deleteField;
 
-export { CURRENT_DOC, PLANS_COL, HISTORY_COL };
-
 // ─────────────────────────────────────────────
 // 🔑 OWNER RENEWAL — SERVER-SIDE (payment ke baad, owner key se)
 // Key verify server karta hai (hash `subscription/ownerKey` me rehta hai,
@@ -287,5 +300,70 @@ export const renewWithOwnerKey = async (
   return { endDate: res.endDate };
 };
 
-// Re-export for callers that still import HistoryAction as a value-ish type.
-export type { HistoryAction };
+// ─────────────────────────────────────────────
+// 👑 OWNER-CONFIRMS PAYMENT CLAIMS
+// CC bahar (UPI/bank) payment karta hai aur UTR submit karta hai —
+// subscription tab bhi nahi badalti jab tak owner confirm na kare.
+// ─────────────────────────────────────────────
+
+/**
+ * Payment claim submit karo (CC). Server plan catalog se validate karta
+ * hai aur `subscriptionPayments` me status 'pending' record banata hai.
+ * Ye activate NAHI karta — sirf owner ke confirm ka intezar karta hai.
+ */
+export const submitPayment = async (
+  plan: SubscriptionPlan,
+  opts: {
+    paymentMode: string;
+    paymentRef: string;
+    remarks?: string;
+    continueFromCurrentEnd?: boolean;
+  },
+): Promise<SubscriptionPayment> => {
+  if (!opts.paymentRef.trim()) throw new Error('Payment reference (UTR / txn id) likhna zaroori hai.');
+  const res = await callManageSubscription({
+    action: 'submitPayment',
+    planId: plan.id,
+    paymentMode: opts.paymentMode,
+    paymentRef: opts.paymentRef.trim(),
+    remarks: opts.remarks ?? '',
+    continueFromCurrentEnd: opts.continueFromCurrentEnd,
+  });
+  if (!res.payment) throw new Error('Server ne payment record wapas nahi bheja.');
+  return res.payment;
+};
+
+/**
+ * Pending payment APPROVE karo (sirf developer/owner). Server plan
+ * catalog se activate/renew karta hai aur payment 'approved' mark karta hai.
+ */
+export const confirmPayment = async (
+  paymentId: string,
+): Promise<{ subscription: UnitSubscription | null; endDate?: string }> => {
+  const res = await callManageSubscription({ action: 'confirmPayment', paymentId });
+  return { subscription: res.subscription, endDate: res.endDate };
+};
+
+/** Pending payment REJECT karo (sirf developer/owner) — subscription nahi badalti. */
+export const rejectPayment = async (paymentId: string, reason: string): Promise<void> => {
+  if (!reason.trim()) throw new Error('Reject karne ki wajah likhna zaroori hai.');
+  await callManageSubscription({ action: 'rejectPayment', paymentId, reason: reason.trim() });
+};
+
+/**
+ * Payment claims padho (client read-only; write sirf function karta hai).
+ * Composite index se bachne ke liye status filter code me hota hai —
+ * query sirf submittedAt order karti hai.
+ */
+export const fetchPayments = async (
+  status?: SubscriptionPaymentStatus,
+  max = 50,
+): Promise<SubscriptionPayment[]> => {
+  const q = query(collection(db, PAYMENTS_COL), orderBy('submittedAt', 'desc'), limit(max));
+  const snap = await getDocs(q);
+  const list: SubscriptionPayment[] = [];
+  snap.forEach(d => list.push({ ...(d.data() as Omit<SubscriptionPayment, 'id'>), id: d.id }));
+  return status ? list.filter(p => p.status === status) : list;
+};
+
+export { CURRENT_DOC, PLANS_COL, HISTORY_COL, PAYMENTS_COL };

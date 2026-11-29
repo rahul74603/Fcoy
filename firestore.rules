@@ -654,6 +654,17 @@ service cloud.firestore {
         && request.resource.data.get('amount', 0) >= 0;
       allow update, delete: if isCC();
     }
+    // OWNER-CONFIRMS payment claims (subscriptionPayments/{id}).
+    // A CC submits a payment claim (UTR) — but ONLY through the
+    // `manageSubscription` callable (action submitPayment), never by a
+    // direct client write: the function validates the plan against the
+    // catalog and sets amount = catalog price. Reads are staff + developer
+    // (CC apni submissions dekh sakta hai); status changes
+    // (pending → approved/rejected) sirf function karta hai (Admin SDK).
+    match /subscriptionPayments/{id} {
+      allow read: if isStaff() || isDeveloper();
+      allow write: if false;
+    }
     match /subscriptionPlans/{id} {
       allow read: if isStaff();
       // M1: plan price/duration validated — a plan cannot be priced

@@ -40,6 +40,13 @@ import {
 import {
   assertCallerIsCommander, normalizeStaffInput, provisionStaff, ProvisioningError,
 } from './staffProvisioning.mjs';
+// Owner-confirms payment flow (pure helpers — validated in
+// test/subscriptionPayments.test.mjs). The payment modes list lives there
+// so client, function and rules can never drift apart.
+import {
+  SUBSCRIPTION_PAYMENT_MODES, validatePaymentClaim,
+  computeActivationWindow, assertPaymentApprovable, PaymentError,
+} from './subscriptionPayments.mjs';
 // C3: backup triggers + restore live here (backup.mjs); re-exported so they
 // deploy with this entrypoint. Never ran before — dead code until now.
 export {
@@ -581,7 +588,7 @@ export const aiPineconeUpsert = onCall(
 //                         endDate/amount recomputed from the catalog.
 // ───────────────────────────────────────────────────────────────────────
 const SUBSCRIPTION_OWNER_KEY_ALGOS = ['pbkdf2-sha256-100k', 'sha256-x100k'];
-const SUBSCRIPTION_PAYMENT_MODES = ['Cash', 'UPI', 'Bank Transfer', 'PO', 'Cheque', 'Other'];
+// SUBSCRIPTION_PAYMENT_MODES lives in subscriptionPayments.mjs (single source).
 
 /** Server-side subscription status — the same states the client computes. */
 export function getSubscriptionStatus(sub, now = new Date()) {
@@ -618,6 +625,27 @@ async function assertSubscriptionManager(request) {
     throw new HttpsError('permission-denied', 'Only an active Company Commander or developer may manage subscriptions.');
   }
   return { uid, role, isDeveloper: data.isDeveloper === true };
+}
+
+/** Owner/developer only — payment confirm/reject aur direct activate/extend. */
+async function assertDeveloper(request) {
+  const caller = await assertSubscriptionManager(request);
+  if (!caller.isDeveloper) {
+    throw new HttpsError('permission-denied', 'Sirf owner/developer ye kar sakta hai.');
+  }
+  return caller;
+}
+
+/** First-run window: config/firstRun abhi tak bana hi nahi (setup wizard chal raha hai). */
+async function isFirstRunWindow() {
+  const firstRun = await getDb().collection('config').doc('firstRun').get();
+  return !firstRun.exists;
+}
+
+/** Pure-helper PaymentError → callable HttpsError (invalid-argument). */
+function asHttpsError(err) {
+  if (err instanceof PaymentError) return new HttpsError('invalid-argument', err.message);
+  return err;
 }
 
 function addMonthsServer(date, months) {
@@ -752,35 +780,123 @@ export const manageSubscription = onCall(
     }
 
     // ── activate ──
+    // OWNER-CONFIRMS: direct activate sirf developer kar sakta hai — ya
+    // first-run window me setup wizard (config/firstRun abhi bana nahi).
+    // Uske baad CC payment submit karta hai (submitPayment) aur owner
+    // confirm karta hai (confirmPayment). CC yahan se self-activate nahi
+    // kar sakta — claimed paymentRef se activation ka hole band hai.
     if (action === 'activate') {
+      if (!caller.isDeveloper && !(await isFirstRunWindow())) {
+        throw new HttpsError('permission-denied', 'Sirf owner/developer plan activate kar sakta hai. Payment submit karo — owner confirm karega.');
+      }
       const plan = await getPlanOrThrow(data.planId);
-      const paymentMode = requireNonEmptyString(data.paymentMode, 'paymentMode');
-      const paymentRef = requireNonEmptyString(data.paymentRef, 'paymentRef');
-      if (!SUBSCRIPTION_PAYMENT_MODES.includes(paymentMode)) {
-        throw new HttpsError('invalid-argument', `paymentMode "${paymentMode}" allowed nahi hai.`);
-      }
+      let claim;
+      try {
+        claim = validatePaymentClaim({
+          paymentMode: data.paymentMode, paymentRef: data.paymentRef, remarks: data.remarks,
+        });
+      } catch (err) { throw asHttpsError(err); }
       const { data: current } = await readCurrentSub();
-      let start = now;
-      let historyAction = 'ACTIVATED';
-      if (data.continueFromCurrentEnd && current?.endDate) {
-        const prevEnd = new Date(current.endDate);
-        if (!Number.isNaN(prevEnd.getTime()) && prevEnd > now) start = prevEnd;
-        historyAction = 'RENEWED';
-      }
-      const end = addMonthsServer(start, plan.durationMonths);
+      const win = computeActivationWindow({
+        durationMonths: plan.durationMonths,
+        currentEndDate: current?.endDate,
+        now, continueFromCurrentEnd: data.continueFromCurrentEnd === true,
+      });
       const sub = {
         planId: plan.id, planName: plan.name, durationMonths: plan.durationMonths,
         amount: plan.price, // catalog price — client amount NEVER trusted
-        startDate: start.toISOString(), endDate: end.toISOString(),
-        paymentMode, paymentRef, remarks: String(data.remarks || ''),
+        startDate: win.start.toISOString(), endDate: win.end.toISOString(),
+        paymentMode: claim.paymentMode, paymentRef: claim.paymentRef,
+        remarks: claim.remarks,
         updatedAt: nowIso, updatedBy: caller.uid,
       };
-      await writeCurrentSub(sub, historyAction);
+      await writeCurrentSub(sub, win.historyAction);
       return { subscription: sub, endDate: sub.endDate };
     }
 
+    // ── submitPayment: CC payment claim bhejta hai (UTR ke saath) ──
+    // Sirf PENDING record banta hai — subscription bilkul nahi badalti.
+    // Amount/plan catalog se aate hain; client ka amount kabhi nahi.
+    if (action === 'submitPayment') {
+      const plan = await getPlanOrThrow(data.planId);
+      let claim;
+      try {
+        claim = validatePaymentClaim({
+          paymentMode: data.paymentMode, paymentRef: data.paymentRef, remarks: data.remarks,
+        });
+      } catch (err) { throw asHttpsError(err); }
+      const record = {
+        planId: plan.id, planName: plan.name, durationMonths: plan.durationMonths,
+        amount: plan.price,
+        paymentMode: claim.paymentMode, paymentRef: claim.paymentRef, remarks: claim.remarks,
+        status: 'pending',
+        continueFromCurrentEnd: data.continueFromCurrentEnd === true,
+        submittedBy: caller.uid, submittedAt: nowIso,
+      };
+      const ref = await db.collection('subscriptionPayments').add(record);
+      return { payment: { id: ref.id, ...record } };
+    }
+
+    // ── confirmPayment: OWNER payment verify karke activate karta hai ──
+    // Developer ONLY. Plan catalog se dobara padha jata hai (claim ka
+    // amount/plan trust nahi hota), dates server compute karta hai, aur
+    // record 'approved' mark hota hai — dobara confirm nahi ho sakta.
+    if (action === 'confirmPayment') {
+      const dev = await assertDeveloper(request);
+      const paymentId = requireNonEmptyString(data.paymentId, 'paymentId');
+      const payRef = db.collection('subscriptionPayments').doc(paymentId);
+      const paySnap = await payRef.get();
+      const payment = paySnap.exists ? paySnap.data() : null;
+      try { assertPaymentApprovable(payment, paymentId); } catch (err) { throw asHttpsError(err); }
+      const plan = await getPlanOrThrow(payment.planId);
+      const { data: current } = await readCurrentSub();
+      const win = computeActivationWindow({
+        durationMonths: plan.durationMonths,
+        currentEndDate: current?.endDate,
+        now, continueFromCurrentEnd: payment.continueFromCurrentEnd === true,
+      });
+      const sub = {
+        planId: plan.id, planName: plan.name, durationMonths: plan.durationMonths,
+        amount: plan.price,
+        startDate: win.start.toISOString(), endDate: win.end.toISOString(),
+        paymentMode: payment.paymentMode, paymentRef: payment.paymentRef,
+        remarks: `Owner-confirmed payment ${payment.paymentRef}${payment.remarks ? ` — ${payment.remarks}` : ''}`,
+        updatedAt: nowIso, updatedBy: `OWNER-CONFIRM (${dev.uid})`,
+      };
+      await writeCurrentSub(sub, win.historyAction);
+      const approved = {
+        ...payment, status: 'approved',
+        confirmedBy: dev.uid, confirmedAt: nowIso, activatedEndDate: sub.endDate,
+      };
+      await payRef.update({
+        status: 'approved', confirmedBy: dev.uid, confirmedAt: nowIso, activatedEndDate: sub.endDate,
+      });
+      return { subscription: sub, endDate: sub.endDate, payment: { id: paymentId, ...approved } };
+    }
+
+    // ── rejectPayment: OWNER claim reject karta hai (reason ke saath) ──
+    // Developer ONLY. Subscription nahi badalti — record hi 'rejected' hota hai.
+    if (action === 'rejectPayment') {
+      const dev = await assertDeveloper(request);
+      const paymentId = requireNonEmptyString(data.paymentId, 'paymentId');
+      const reason = requireNonEmptyString(data.reason, 'reason').slice(0, 200);
+      const payRef = db.collection('subscriptionPayments').doc(paymentId);
+      const paySnap = await payRef.get();
+      const payment = paySnap.exists ? paySnap.data() : null;
+      try { assertPaymentApprovable(payment, paymentId); } catch (err) { throw asHttpsError(err); }
+      await payRef.update({
+        status: 'rejected', rejectedBy: dev.uid, rejectedAt: nowIso, rejectReason: reason,
+      });
+      return { payment: { id: paymentId, ...payment, status: 'rejected', rejectedBy: dev.uid, rejectedAt: nowIso, rejectReason: reason } };
+    }
+
     // ── extend ──
+    // OWNER-CONFIRMS: bina payment ke extend sirf developer kar sakta hai
+    // (CC yahan se free me mahine nahi jod sakta).
     if (action === 'extend') {
+      if (!caller.isDeveloper) {
+        throw new HttpsError('permission-denied', 'Extend sirf owner/developer kar sakta hai. Payment submit karo — owner confirm karega.');
+      }
       const months = requireIntInRange(data.months, 'months', 1, 12);
       const { data: current } = await readCurrentSub();
       if (!current?.planId || !current?.endDate) {

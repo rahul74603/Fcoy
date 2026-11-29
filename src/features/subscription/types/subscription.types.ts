@@ -60,6 +60,39 @@ export interface SubscriptionHistoryEntry {
 }
 
 // ─────────────────────────────────────────────
+// OWNER-CONFIRMS PAYMENT CLAIMS (subscriptionPayments/{id})
+//
+// CC UPI/bank transfer se bahar payment karta hai aur UTR submit karta
+// hai → status 'pending'. Sirf owner/developer confirm/reject karta hai
+// (manageSubscription actions confirmPayment / rejectPayment, server-side).
+// Confirm hote hi subscription activate/renew ho jati hai; reject par
+// kuch nahi badalta. Client kabhi payment doc write nahi karta — sirf
+// function (Admin SDK) likhta hai, rules direct write deny karte hain.
+// ─────────────────────────────────────────────
+export type SubscriptionPaymentStatus = 'pending' | 'approved' | 'rejected';
+
+export interface SubscriptionPayment {
+  id: string;
+  planId: string;
+  planName: string;
+  durationMonths: number;
+  amount: number;          // catalog price (server ne set kiya)
+  paymentMode: string;     // 'Cash' | 'UPI' | 'Bank Transfer' | 'PO' | 'Cheque' | 'Other'
+  paymentRef: string;      // UTR / txn id / PO number (payer ka claim)
+  remarks: string;
+  status: SubscriptionPaymentStatus;
+  continueFromCurrentEnd: boolean;
+  submittedBy: string;     // uid
+  submittedAt: string;     // ISO
+  confirmedBy?: string;
+  confirmedAt?: string;
+  activatedEndDate?: string;
+  rejectedBy?: string;
+  rejectedAt?: string;
+  rejectReason?: string;
+}
+
+// ─────────────────────────────────────────────
 // STATUS
 // ─────────────────────────────────────────────
 

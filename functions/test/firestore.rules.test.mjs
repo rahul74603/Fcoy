@@ -295,6 +295,23 @@ describe('Firestore rules', () => {
       await assert.isRejected(
         authedDb(testEnv, CLERK).doc('customers/c1').set({ x: 1 }));
     });
+    // OWNER-CONFIRMS payment claims: client kabhi direct write nahi karta
+    // (sirf manageSubscription callable, Admin SDK se). Staff padh sakta
+    // hai; trainee nahi.
+    it('CC cannot write subscriptionPayments directly (function only)', async () => {
+      await assert.isRejected(
+        authedDb(testEnv, CC).collection('subscriptionPayments')
+          .add({ planId: 'monthly', paymentRef: '456789012345', status: 'pending' }));
+    });
+    it('CC can read subscriptionPayments', async () => {
+      await adminDb(testEnv).collection('subscriptionPayments').doc('p1').set({ status: 'pending' });
+      await assert.isFulfilled(
+        authedDb(testEnv, CC).doc('subscriptionPayments/p1').get());
+    });
+    it('trainee cannot read subscriptionPayments', async () => {
+      await assert.isRejected(
+        authedDb(testEnv, TRAINEE).doc('subscriptionPayments/p1').get());
+    });
   });
 
   // ── FINANCE / INVENTORY AUTHORIZATION ───────────────────────────────

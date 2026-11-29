@@ -22,6 +22,7 @@ import { useAuth } from '../../../contexts/AuthContext';
 import { useSubscription } from '../../../contexts/SubscriptionContext';
 import { useUnitConfig } from '../../../contexts/UnitConfigContext';
 import OwnerRenewPanel from './OwnerRenewPanel';
+import SubmitPaymentPanel from './SubmitPaymentPanel';
 import { SUBSCRIPTION_ENABLED } from '../subscription.config';
 
 // Owner ka contact — lock screen pe dikhta hai (yahin se badal sakte ho)
@@ -108,6 +109,9 @@ const SubscriptionGate: React.FC<{ children: React.ReactNode }> = ({ children })
             </span>
           </p>
         </div>
+
+        {/* 💳 CC apni payment ka UTR submit kare — owner confirm karte hi app unlock */}
+        <SubmitPaymentPanel />
 
         {/* 🔑 Owner yahin se renew kar dega (payment milne ke baad) */}
         <OwnerRenewPanel defaultMonths={1} />
