@@ -8,7 +8,7 @@
 // authorized/selected batch.
 // ═══════════════════════════════════════════════════════════════════════
 
-import { collection, getDocs, query } from 'firebase/firestore';
+import { collection, getDocs, query, where } from 'firebase/firestore';
 import { db } from '../../../config/firebase';
 import { showDoc } from '../../../utils/devDataFilter';
 import type { AgentContext } from './agentContext';
@@ -37,7 +37,9 @@ export interface ResolutionResult<T> {
 
 /**
  * Extract a chest-number token from natural text.
- * Handles: "chest 23", "chest no 3", "23 no chest", "#23", "chest number 45"
+ * Handles: "chest 23", "chest no 3", "23 no chest", "#23", "chest number 45".
+ * A chest marker ("chest"/"seena"/"#") is REQUIRED — a bare number ("23",
+ * "order 23") is never a chest number.
  */
 export function extractChestNo(text: string): string | null {
   const t = ' ' + text.toLowerCase();
@@ -52,9 +54,20 @@ export function extractChestNo(text: string): string | null {
   return null;
 }
 
-/** Fetch trainees visible under the current batch authorization. */
+/** Fetch trainees visible under the current batch authorization.
+ * Server-side batch scoping: a single authorized batch is pushed down as
+ * where('batchId','==',…); an SO with ≤10 assigned batches uses
+ * where('batchId','in',…). CC (all batches) and SO with >10 batches fall
+ * back to a capped full fetch + in-memory scope filter. */
 export async function fetchScopedTrainees(ctx: AgentContext): Promise<ResolvedTrainee[]> {
-  const snap = await getDocs(query(collection(db, 'trainees')));
+  let snap;
+  if (!ctx.isCC && ctx.isSO && (ctx.inspectionScope ?? []).length >= 1 && (ctx.inspectionScope ?? []).length <= 10) {
+    snap = await getDocs(query(collection(db, 'trainees'), where('batchId', 'in', ctx.inspectionScope as string[])));
+  } else if (!ctx.isCC && !ctx.isSO && ctx.selectedBatch) {
+    snap = await getDocs(query(collection(db, 'trainees'), where('batchId', '==', ctx.selectedBatch.id)));
+  } else {
+    snap = await getDocs(query(collection(db, 'trainees')));
+  }
   const rows: ResolvedTrainee[] = [];
   snap.docs.forEach((d) => {
     const data = d.data() as Record<string, any>;
@@ -80,6 +93,26 @@ export async function fetchScopedTrainees(ctx: AgentContext): Promise<ResolvedTr
     });
   });
   return rows;
+}
+
+/**
+ * Pure name matcher (exported for tests). FULL-NAME-ish only: a single
+ * word must equal a whole word of the trainee's name ("Rahul" matches
+ * "Rahul Kumar", "Rah" and "ul" do not); a multi-word query must appear
+ * as a phrase, or every word of it must be a whole word of the name.
+ * The old rule (any word >2 chars as a substring) false-positived on
+ * e.g. "am" in "Ramesh".
+ */
+export function matchTraineeName(name: string, wantedRaw: string): boolean {
+  const n = norm(name);
+  const wanted = norm(wantedRaw).replace(/\s*(ki|ka|ke|ko|batao|dikhao|record|attendance|attendence)\b/g, ' ').trim();
+  if (!wanted) return false;
+  if (n === wanted) return true;
+  const nameWords = n.split(/\s+/);
+  const wantedWords = wanted.split(/\s+/);
+  if (wantedWords.length === 1) return nameWords.includes(wanted);
+  if (n.includes(wanted)) return true;
+  return wantedWords.every((w) => nameWords.includes(w));
 }
 
 /**
@@ -111,14 +144,9 @@ export async function resolveTrainee(
     };
   }
 
-  // Name match (contains, on name words)
+  // Name match — FULL-NAME-ish only (see matchTraineeName).
   const wanted = norm(term).replace(/\s*(ki|ka|ke|ko|batao|dikhao|record|attendance|attendence)\b/g, ' ').trim();
-  const nameHits = trainees.filter((x) => {
-    const n = norm(x.name);
-    if (!wanted) return false;
-    return n === wanted || n.includes(wanted) || wanted.includes(n) ||
-      wanted.split(/\s+/).some((w) => w.length > 2 && n.includes(w));
-  });
+  const nameHits = trainees.filter((x) => matchTraineeName(x.name, wanted));
 
   if (nameHits.length === 1) return { status: 'unique', entity: nameHits[0] };
   if (nameHits.length > 1) {
@@ -140,9 +168,26 @@ export interface ResolvedItem {
   category: string;
 }
 
-/** Resolve an inventory item by name (boot → DM Shoes, t-shirt → PT T-Shirt…). */
+/** Resolve an inventory item by name (boot → DM Shoes, t-shirt → PT T-Shirt…).
+ * A bare "boot" is ambiguous between DM / PT / Ankle shoes — disambiguate
+ * from CONTEXT in the term instead of always returning ambiguous: a
+ * qualifier ("dm", "pt", "ankle") or a purpose cue ("drill"/"parade" →
+ * DM Shoes, "pt"/"physical" → PT Shoes) picks one. With no cue at all it
+ * stays ambiguous (guessing a shoe type would issue the wrong kit). */
 export function resolveItem(term: string): { status: 'unique' | 'ambiguous' | 'notfound'; item?: ResolvedItem; candidates?: string[] } {
   const t = norm(term);
+  // Context cues first: "dm boot" / "drill boot" → DM Shoes, "pt boot" → PT Shoes.
+  const shoeCue: Array<[RegExp, string]> = [
+    [/\b(dm|drill|parade)\b/, 'DM Shoes'],
+    [/\b(pt|physical)\b/, 'PT Shoes'],
+    [/\bankle\b/, 'Ankle Shoes'],
+  ];
+  for (const [re, name] of shoeCue) {
+    if (re.test(t)) {
+      const hit = FIXED_ITEMS.find((i) => i.name === name);
+      if (hit) return { status: 'unique', item: { itemName: hit.name, category: hit.category } };
+    }
+  }
   // Map common Hindi/English words → catalog keywords
   const alias: Record<string, string> = {
     boot: 'shoes', boots: 'shoes', joota: 'shoes', jute: 'shoes', shoes: 'shoes',
@@ -172,12 +217,20 @@ export function extractSize(text: string): string | null {
   return null;
 }
 
-/** Extract a leading quantity ("10 trainees", "5 boot", "20 naye"). */
+/** Extract a leading quantity ("10 trainees", "5 boot", "20 naye").
+ * A chest number is NEVER a quantity: chest markers ("chest 23", "#23",
+ * "23 chest", "seena 23") are stripped before matching, so
+ * "chest 23 ko 2 boot do" yields 2, not 23. */
 export function extractQuantity(text: string): number | null {
-  const m = text.match(/\b(\d{1,4})\s*(naye|new|trainees?|jawan|rangroot|boot|boots|joota|plate|bucket|mug)?/);
+  const cleaned = text
+    .replace(/chest\s*(?:no\.?|number)?\s*\d{1,3}/gi, ' ')
+    .replace(/#\s*\d{1,3}/g, ' ')
+    .replace(/\b\d{1,3}\s*(?:no\.?|number)?\s*chest\b/gi, ' ')
+    .replace(/seena\s*(?:number|no)?\s*\d{1,3}/gi, ' ');
+  const m = cleaned.match(/\b(\d{1,4})\s*(naye|new|trainees?|jawan|rangroot|boot|boots|joota|plate|bucket|mug)?/);
   if (!m) return null;
   const n = parseInt(m[1], 10);
   // Only treat as quantity when there's a noun hint OR it's the leading token
-  if (m[2] || /^\s*\d/.test(text)) return n;
+  if (m[2] || /^\s*\d/.test(cleaned)) return n;
   return null;
 }
