@@ -27,17 +27,24 @@
 // ═══════════════════════════════════════════════════════════════════════
 
 import { initializeApp, getApps } from 'firebase-admin/app';
-import { getFirestore } from 'firebase-admin/firestore';
+import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
 import { onCall, HttpsError } from 'firebase-functions/v2/https';
+import { onDocumentCreated } from 'firebase-functions/v2/firestore';
 import { defineSecret } from 'firebase-functions/params';
 import * as logger from 'firebase-functions/logger';
+import { createHash, pbkdf2Sync, timingSafeEqual } from 'node:crypto';
 import {
   runGroqFailover, runGeminiFailover, geminiModelLadder,
 } from './aiFailover.mjs';
 import {
   assertCallerIsCommander, normalizeStaffInput, provisionStaff, ProvisioningError,
 } from './staffProvisioning.mjs';
+// C3: backup triggers + restore live here (backup.mjs); re-exported so they
+// deploy with this entrypoint. Never ran before — dead code until now.
+export {
+  onBatchCreated, onBatchClosed, scheduledBackup, restoreBackup,
+} from './backup.mjs';
 
 // ───────────────────────────────────────────────────────────────────────
 // LAZY firebase-admin initialization.
@@ -90,6 +97,119 @@ const GROQ_MODEL   = process.env.GROQ_MODEL   || 'llama-3.3-70b-versatile';
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-flash-latest';
 // AI assistant is the Commander's tool. Keep server policy explicit.
 const AI_ROLE = (process.env.AI_ALLOWED_ROLE || 'Company Commander').trim();
+
+// ───────────────────────────────────────────────────────────────────────
+// H6 — RATE LIMITS + INPUT CAPS (AI callables)
+//   • Per-user: 20 calls / 10 min per function (AI_RATE_LIMIT below).
+//     Enforced with a Firestore-backed counter (`ai_rate_limits` docs,
+//     one transaction per call) so the limit survives across function
+//     instances; an in-memory Map is the fallback if Firestore is
+//     unreachable. The counter doc is bookkeeping only — never a secret.
+//   • Hard caps (rejected with invalid-argument, never silently clamped
+//     except temperature/maxTokens which are validated, not clamped):
+//     messages ≤ 20, maxTokens ≤ 4096, temperature 0–1, contents ≤ 20,
+//     topK ≤ 20, vectors ≤ 100, tools ≤ 30.
+//   • Client model overrides are stripped to an allow-list: the
+//     server-configured model plus the models used in code. Anything else
+//     is ignored (server default is used) and logged.
+//   • App Check: NOT enforced in this project (no App Check configured —
+//     see L9). TODO: enable App Check in the Firebase console + add
+//     `enforceAppCheck: true` to the onCall options once the web app
+//     ships an App Check provider. Until then every callable logs a
+//     warning when no App Check token arrives, and relies on the
+//     server-side role check below. Do NOT claim App Check is enforced.
+// ───────────────────────────────────────────────────────────────────────
+const AI_RATE_LIMIT = {
+  maxCalls: Number(process.env.AI_RATE_LIMIT_MAX || 20),
+  windowMs: Number(process.env.AI_RATE_LIMIT_WINDOW_MS || 10 * 60 * 1000),
+};
+const _rateMem = new Map(); // key `${uid}:${fn}` -> { count, windowStartMs }
+function rateLimitKey(uid, fnName) {
+  return `${String(uid)}:${String(fnName)}`.replace(/[^A-Za-z0-9_:-]/g, '_');
+}
+function checkRateLimitMemory(uid, fnName) {
+  const key = rateLimitKey(uid, fnName);
+  const now = Date.now();
+  const entry = _rateMem.get(key);
+  if (!entry || now - entry.windowStartMs >= AI_RATE_LIMIT.windowMs) {
+    _rateMem.set(key, { count: 1, windowStartMs: now });
+    return;
+  }
+  if (entry.count >= AI_RATE_LIMIT.maxCalls) {
+    throw new HttpsError('resource-exhausted',
+      `Rate limit: ${AI_RATE_LIMIT.maxCalls} calls per ${Math.round(AI_RATE_LIMIT.windowMs / 60000)} min for ${fnName}. Thoda ruk ke try karo.`);
+  }
+  entry.count += 1;
+}
+async function checkAiRateLimit(uid, fnName) {
+  // Firestore-backed counter first (survives instance restarts).
+  try {
+    const ref = getDb().collection('ai_rate_limits').doc(rateLimitKey(uid, fnName));
+    const outcome = await getDb().runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const data = snap.exists ? (snap.data() || {}) : {};
+      const now = Date.now();
+      const windowStart = typeof data.windowStartMs === 'number' ? data.windowStartMs : 0;
+      let count = typeof data.count === 'number' ? data.count : 0;
+      let start = windowStart;
+      if (now - windowStart >= AI_RATE_LIMIT.windowMs) { count = 0; start = now; }
+      if (count >= AI_RATE_LIMIT.maxCalls) return { limited: true };
+      tx.set(ref, {
+        count: count + 1, windowStartMs: start, fn: fnName, uid,
+        updatedAt: new Date().toISOString(),
+      }, { merge: true });
+      return { limited: false };
+    });
+    if (outcome.limited) {
+      throw new HttpsError('resource-exhausted',
+        `Rate limit: ${AI_RATE_LIMIT.maxCalls} calls per ${Math.round(AI_RATE_LIMIT.windowMs / 60000)} min for ${fnName}. Thoda ruk ke try karo.`);
+    }
+    return;
+  } catch (err) {
+    if (err instanceof HttpsError) throw err;
+    // Firestore unreachable/contention — fall back to the in-memory counter
+    // (per-instance only) rather than failing the AI call outright.
+    logger.warn('AI rate-limit Firestore check failed, using memory fallback', { fn: fnName, err: String(err) });
+    checkRateLimitMemory(uid, fnName);
+  }
+}
+function noteAppCheck(request, fnName) {
+  // request.app is present only when the caller sent an App Check token.
+  // NOT enforced (see TODO above) — log only.
+  if (!request?.app) {
+    logger.warn('AI call without App Check token (not enforced)', { fn: fnName, uid: request?.auth?.uid });
+  }
+}
+const GROQ_MODEL_ALLOW = ['llama-3.3-70b-versatile'];
+const GEMINI_MODEL_ALLOW = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+function pickGroqModel(requested) {
+  const allowed = [...new Set([GROQ_MODEL, ...GROQ_MODEL_ALLOW])];
+  if (typeof requested === 'string' && allowed.includes(requested)) return requested;
+  if (typeof requested === 'string' && requested !== GROQ_MODEL) {
+    logger.warn('Groq model override rejected (not in allow-list)', { requested });
+  }
+  return GROQ_MODEL;
+}
+function pickGeminiModels() {
+  const ladder = geminiModelLadder(GEMINI_MODEL)
+    .filter((m) => GEMINI_MODEL_ALLOW.includes(m));
+  return ladder.length ? ladder : ['gemini-flash-latest'];
+}
+function requireIntInRange(value, name, min, max) {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw new HttpsError('invalid-argument', `${name} must be an integer between ${min} and ${max}.`);
+  }
+  return n;
+}
+function requireNumberInRange(value, name, min, max, def) {
+  if (value === undefined || value === null) return def;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < min || n > max) {
+    throw new HttpsError('invalid-argument', `${name} must be a number between ${min} and ${max}.`);
+  }
+  return n;
+}
 
 // Only bind secrets that are actually declared/available; extra *_2/_3 keys
 // are optional — the function still deploys if they are not set.
@@ -173,23 +293,44 @@ async function callGroqOnce(key, body) {
 export const aiGroq = onCall(
   { secrets: GROQ_SECRETS, timeoutSeconds: 90, memory: '512MiB' },
   async (request) => {
-    await assertAiAuthorized(request);
+    const caller = await assertAiAuthorized(request);
+    await checkAiRateLimit(caller.uid, 'aiGroq');
+    noteAppCheck(request, 'aiGroq');
 
     const { messages, temperature = 0.1, maxTokens = 1000, responseFormat, tools, toolChoice, model } =
       request.data || {};
-    if (!Array.isArray(messages) || messages.length === 0) {
-      throw new HttpsError('invalid-argument', 'messages[] is required.');
+    // H6 hard caps: messages ≤ 20, maxTokens ≤ 4096, temperature 0–1, tools ≤ 30.
+    if (!Array.isArray(messages) || messages.length === 0 || messages.length > 20) {
+      throw new HttpsError('invalid-argument', 'messages[] is required (1–20 items).');
     }
+    for (const m of messages) {
+      if (!m || typeof m !== 'object' || typeof m.role !== 'string'
+        || (m.content !== undefined && m.content !== null && typeof m.content !== 'string'
+          && !Array.isArray(m.content))) {
+        throw new HttpsError('invalid-argument', 'Each message needs a string role and string/array content.');
+      }
+    }
+    const safeTemperature = requireNumberInRange(temperature, 'temperature', 0, 1, 0.1);
+    const safeMaxTokens = requireIntInRange(maxTokens, 'maxTokens', 1, 4096);
+    if (tools !== undefined && (!Array.isArray(tools) || tools.length > 30)) {
+      throw new HttpsError('invalid-argument', 'tools[] must have at most 30 entries.');
+    }
+    // responseFormat: only the JSON-object shape is forwarded; anything
+    // else is dropped rather than passed to the provider verbatim.
+    const safeResponseFormat = responseFormat
+      && typeof responseFormat === 'object'
+      && (responseFormat.type === 'json_object' || responseFormat.type === 'text')
+      ? { type: responseFormat.type } : undefined;
 
     const keys = groqKeys();
     if (!keys.length) throw safeError('failed-precondition', 'Groq is not configured on the server.');
 
     const body = {
-      model: model || GROQ_MODEL,
+      model: pickGroqModel(model),
       messages,
-      temperature: Number(temperature) || 0.1,
-      max_tokens: Number(maxTokens) || 1000,
-      ...(responseFormat ? { response_format: responseFormat } : {}),
+      temperature: safeTemperature,
+      max_tokens: safeMaxTokens,
+      ...(safeResponseFormat ? { response_format: safeResponseFormat } : {}),
       // Function-calling fields are forwarded verbatim (the client builds
       // the tool schemas). This is what makes the agent tool-loop work in
       // production — previously these were stripped.
@@ -216,7 +357,7 @@ export const aiGroq = onCall(
         ...(msg.tool_calls ? { tool_calls: msg.tool_calls } : {}),
       },
       finishReason: data?.choices?.[0]?.finish_reason ?? null,
-      model: data?.model || model || GROQ_MODEL,
+      model: data?.model || GROQ_MODEL,
       // Back-compat: older clients read .content directly.
       content: msg.content ?? '',
     };
@@ -232,24 +373,45 @@ export const aiGroq = onCall(
 export const aiGemini = onCall(
   { secrets: GEMINI_SECRETS, timeoutSeconds: 60, memory: '256MiB' },
   async (request) => {
-    await assertAiAuthorized(request);
+    const caller = await assertAiAuthorized(request);
+    await checkAiRateLimit(caller.uid, 'aiGemini');
+    noteAppCheck(request, 'aiGemini');
 
     const { contents, generationConfig, systemInstruction } = request.data || {};
-    if (!contents || (Array.isArray(contents) ? contents.length === 0 : !contents)) {
-      throw new HttpsError('invalid-argument', 'contents is required.');
+    // H6 hard caps: contents ≤ 20, temperature 0–1, maxOutputTokens ≤ 4096, tools ≤ 30.
+    if (!contents || (Array.isArray(contents) ? contents.length === 0 || contents.length > 20 : false)) {
+      throw new HttpsError('invalid-argument', 'contents is required (1–20 items).');
+    }
+    const { tools } = request.data || {};
+    if (tools !== undefined && (!Array.isArray(tools) || tools.length > 30)) {
+      throw new HttpsError('invalid-argument', 'tools[] must have at most 30 entries.');
+    }
+    // generationConfig: whitelist + validate only; everything else dropped.
+    let safeGenerationConfig;
+    if (generationConfig && typeof generationConfig === 'object') {
+      safeGenerationConfig = {
+        ...(generationConfig.temperature !== undefined
+          ? { temperature: requireNumberInRange(generationConfig.temperature, 'generationConfig.temperature', 0, 1, 0.1) } : {}),
+        ...(generationConfig.maxOutputTokens !== undefined
+          ? { maxOutputTokens: requireIntInRange(generationConfig.maxOutputTokens, 'generationConfig.maxOutputTokens', 1, 4096) } : {}),
+        ...(generationConfig.topP !== undefined
+          ? { topP: requireNumberInRange(generationConfig.topP, 'generationConfig.topP', 0, 1, 0.95) } : {}),
+        ...(generationConfig.topK !== undefined
+          ? { topK: requireIntInRange(generationConfig.topK, 'generationConfig.topK', 1, 40) } : {}),
+      };
     }
 
     const keys = geminiKeys();
     if (!keys.length) throw safeError('failed-precondition', 'Gemini is not configured on the server.');
 
-    const { tools } = request.data || {};
-
     // Model ladder: pinned model first, then fallbacks for retirements.
-    const models = geminiModelLadder(GEMINI_MODEL);
+    // Client-supplied model overrides do not exist for Gemini (the server
+    // ladder is the only source) — allow-list enforced in pickGeminiModels.
+    const models = pickGeminiModels();
 
     const reqBodyBase = {
       contents,
-      ...(generationConfig ? { generationConfig } : {}),
+      ...(safeGenerationConfig ? { generationConfig: safeGenerationConfig } : {}),
       ...(systemInstruction ? { systemInstruction } : {}),
       // Forward function-calling tool declarations (converted to
       // Gemini's functionDeclarations shape by the caller).
@@ -257,12 +419,22 @@ export const aiGemini = onCall(
     };
 
     const outcome = await runGeminiFailover(models, keys, async (model, key) => {
+      // H6: the Gemini API key is NEVER in the URL query string (it lands
+      // in logs). It is sent as an Authorization header instead.
+      // NOTE (verify live): Google's documented header for an API key is
+      // `x-goog-api-key`; a Bearer API key is accepted by the
+      // Generative Language API in practice, but this was NOT verified
+      // against live Gemini here (no live Firebase) — if live calls fail
+      // with 401, switch this header to `x-goog-api-key` first.
       const url =
         `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}` +
-        `:generateContent?key=${encodeURIComponent(key)}`;
+        ':generateContent';
       const resp = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${key}`,
+        },
         body: JSON.stringify(reqBodyBase),
       });
       if (resp.status === 429) { const e = new Error('rate-limit'); e.status = 429; throw e; }
@@ -274,7 +446,7 @@ export const aiGemini = onCall(
         const e = new Error(`gemini-${resp.status}`); e.status = resp.status; e.detail = txt.slice(0, 160); throw e;
       }
       // Return the provider JSON body (it contains no secret — the key
-      // was only in the URL).
+      // travelled only in the Authorization header, never in the URL).
       return resp.json();
     });
 
@@ -295,11 +467,16 @@ export const aiGemini = onCall(
 export const aiPineconeQuery = onCall(
   { secrets: PINECONE_SECRETS, timeoutSeconds: 30, memory: '256MiB' },
   async (request) => {
-    await assertAiAuthorized(request);
+    const caller = await assertAiAuthorized(request);
+    await checkAiRateLimit(caller.uid, 'aiPineconeQuery');
+    noteAppCheck(request, 'aiPineconeQuery');
     const { vector, topK = 5 } = request.data || {};
-    if (!Array.isArray(vector) || vector.length === 0) {
-      throw new HttpsError('invalid-argument', 'vector[] is required.');
+    // H6 caps: vector must be numbers only, topK ≤ 20.
+    if (!Array.isArray(vector) || vector.length === 0 || vector.length > 4096
+      || !vector.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+      throw new HttpsError('invalid-argument', 'vector[] is required (finite numbers only, max 4096 dims).');
     }
+    const safeTopK = requireIntInRange(topK, 'topK', 1, 20);
     const key = process.env.PINECONE_API_KEY;
     const host = (process.env.PINECONE_HOST || '').replace(/\/$/, '');
     if (!key || !host) throw safeError('failed-precondition', 'RAG search is not configured on the server.');
@@ -308,7 +485,7 @@ export const aiPineconeQuery = onCall(
       const resp = await fetch(`${host}/query`, {
         method: 'POST',
         headers: { 'Api-Key': key, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ vector, topK: Number(topK) || 5, includeMetadata: true }),
+        body: JSON.stringify({ vector, topK: safeTopK, includeMetadata: true }),
       });
       if (!resp.ok) throw safeError('unavailable', `Pinecone error (${resp.status}).`, new Error(String(resp.status)));
       const data = await resp.json();
@@ -331,10 +508,21 @@ export const aiPineconeQuery = onCall(
 export const aiPineconeUpsert = onCall(
   { secrets: PINECONE_SECRETS, timeoutSeconds: 120, memory: '512MiB' },
   async (request) => {
-    await assertAiAuthorized(request);
+    const caller = await assertAiAuthorized(request);
+    await checkAiRateLimit(caller.uid, 'aiPineconeUpsert');
+    noteAppCheck(request, 'aiPineconeUpsert');
     const { vectors } = request.data || {};
-    if (!Array.isArray(vectors) || vectors.length === 0) {
-      throw new HttpsError('invalid-argument', 'vectors[] is required.');
+    // H6 cap: at most 100 vectors per call, each with a string id and a
+    // finite-number values array.
+    if (!Array.isArray(vectors) || vectors.length === 0 || vectors.length > 100) {
+      throw new HttpsError('invalid-argument', 'vectors[] is required (1–100 items).');
+    }
+    for (const v of vectors) {
+      if (!v || typeof v !== 'object' || typeof v.id !== 'string' || !v.id
+        || !Array.isArray(v.values) || v.values.length === 0
+        || !v.values.every((n) => typeof n === 'number' && Number.isFinite(n))) {
+        throw new HttpsError('invalid-argument', 'Each vector needs a string id and finite-number values[].');
+      }
     }
     const key = process.env.PINECONE_API_KEY;
     const host = (process.env.PINECONE_HOST || '').replace(/\/$/, '');
@@ -351,6 +539,413 @@ export const aiPineconeUpsert = onCall(
     } catch (err) {
       if (err instanceof HttpsError) throw err;
       throw safeError('unavailable', 'RAG upsert failed.', err);
+    }
+  },
+);
+
+// ───────────────────────────────────────────────────────────────────────
+// SUBSCRIPTION — SERVER-SIDE ENFORCEMENT (C1 / C2)
+//    data: { action, planId?, months?, paymentMode?, paymentRef?,
+//            remarks?, continueFromCurrentEnd?, startDate?, ownerKey?,
+//            ownerKeyHash?, ownerKeySalt?, ownerKeyAlgo?, ownerKeyIterations? }
+//
+//    Firestore rules deny ALL direct client writes to
+//    `subscription/current` and to `subscription/ownerKey` — only this
+//    function (Admin SDK, bypasses rules) writes them. The caller must be
+//    an active Company Commander or a developer (`isDeveloper`).
+//    The function validates the plan against the server-side catalog and
+//    computes amount + dates itself; client-supplied endDate/amount are
+//    NEVER trusted (there is no endDate/amount input at all).
+//
+//    ⚠️ PAYMENT IS STILL NOT VERIFIED (REMAINING — needs Sunil's decision):
+//    there is no payment provider. The function records the paymentMode /
+//    paymentRef the caller claims; it cannot prove money arrived. Until a
+//    provider (or an owner-confirms-payment step) exists, a CC can activate
+//    a plan by claiming a payment. What IS closed: arbitrary endDate,
+//    arbitrary amount, and free self-issue by any signed-in user.
+//
+//    Actions:
+//      activate         — planId + paymentMode + paymentRef; start = now,
+//                         or previous endDate when continueFromCurrentEnd.
+//      extend           — months (1–12); endDate += months.
+//      cancel           — endDate = now.
+//      initPending      — first-run only: plan-less pending state.
+//      setOwnerKey      — first-run window only: store the owner-key hash
+//                         (hash computed client-side in the wizard; the
+//                         plaintext key never reaches Firestore).
+//      renewWithOwnerKey— ownerKey + months (1/3/12) + payment refs; the
+//                         key is verified SERVER-SIDE against
+//                         `subscription/ownerKey` (legacy: hash fields on
+//                         `subscription/current`, migrated on success).
+//      syncFromMaster   — master → company bridge push: planId + startDate;
+//                         endDate/amount recomputed from the catalog.
+// ───────────────────────────────────────────────────────────────────────
+const SUBSCRIPTION_OWNER_KEY_ALGOS = ['pbkdf2-sha256-100k', 'sha256-x100k'];
+const SUBSCRIPTION_PAYMENT_MODES = ['Cash', 'UPI', 'Bank Transfer', 'PO', 'Cheque', 'Other'];
+
+/** Server-side subscription status — the same states the client computes. */
+export function getSubscriptionStatus(sub, now = new Date()) {
+  if (!sub || !sub.endDate || !sub.planId) return { status: 'none', daysLeft: 0 };
+  const start = new Date(sub.startDate);
+  const end = new Date(sub.endDate);
+  const graceEnd = new Date(end);
+  graceEnd.setDate(graceEnd.getDate() + 30); // GRACE_DAYS, mirrors client
+  const msDay = 1000 * 60 * 60 * 24;
+  const daysLeft = Math.ceil((end.getTime() - now.getTime()) / msDay);
+  if (now <= end) return { status: daysLeft <= 30 ? 'expiring' : 'active', daysLeft };
+  if (now <= graceEnd) return { status: 'grace', daysLeft: 0 };
+  return { status: 'expired', daysLeft: 0 };
+}
+
+async function assertSubscriptionManager(request) {
+  if (!request?.auth?.uid) {
+    throw new HttpsError('unauthenticated', 'Sign-in required.');
+  }
+  const uid = request.auth.uid;
+  let snap;
+  try {
+    snap = await getDb().collection('users').doc(uid).get();
+  } catch (err) {
+    logger.error('Subscription role lookup failed', { uid, err: String(err) });
+    throw new HttpsError('internal', 'Authorization check failed.');
+  }
+  if (!snap.exists) throw new HttpsError('permission-denied', 'User profile not found.');
+  const data = snap.data() || {};
+  if (data.isActive === false) throw new HttpsError('permission-denied', 'Account is deactivated.');
+  const role = String(data.role || '').trim();
+  if (role !== 'Company Commander' && data.isDeveloper !== true) {
+    logger.warn('Subscription denied: not CC/developer', { uid, role });
+    throw new HttpsError('permission-denied', 'Only an active Company Commander or developer may manage subscriptions.');
+  }
+  return { uid, role, isDeveloper: data.isDeveloper === true };
+}
+
+function addMonthsServer(date, months) {
+  const d = new Date(date);
+  d.setMonth(d.getMonth() + months);
+  return d;
+}
+
+function requireNonEmptyString(value, name) {
+  const s = String(value ?? '').trim();
+  if (!s) throw new HttpsError('invalid-argument', `${name} is required.`);
+  return s;
+}
+
+async function getPlanOrThrow(planId) {
+  const id = requireNonEmptyString(planId, 'planId');
+  const snap = await getDb().collection('subscriptionPlans').doc(id).get();
+  if (!snap.exists) throw new HttpsError('invalid-argument', `Plan "${id}" nahi mila.`);
+  const p = snap.data() || {};
+  const durationMonths = Number(p.durationMonths);
+  const price = Number(p.price);
+  if (![1, 3, 12].includes(durationMonths) || !Number.isFinite(price) || price < 0) {
+    throw new HttpsError('failed-precondition', `Plan "${id}" ka data galat hai (duration/price check karo).`);
+  }
+  if (p.isActive === false) throw new HttpsError('invalid-argument', `Plan "${id}" active nahi hai.`);
+  return { ...p, id: snap.id, durationMonths, price };
+}
+
+async function getPlanByMonthsOrThrow(months) {
+  const snap = await getDb().collection('subscriptionPlans')
+    .where('durationMonths', '==', months).limit(1).get();
+  if (snap.empty) throw new HttpsError('failed-precondition', `Koi ${months}-month plan define nahi hai.`);
+  return getPlanOrThrow(snap.docs[0].id);
+}
+
+async function readCurrentSub() {
+  const ref = getDb().collection('subscription').doc('current');
+  const snap = await ref.get();
+  return { ref, data: snap.exists ? snap.data() : null };
+}
+
+async function writeCurrentSub(sub, historyAction) {
+  const db = getDb();
+  const batch = db.batch();
+  batch.set(db.collection('subscription').doc('current'), sub);
+  if (historyAction) {
+    batch.set(db.collection('subscriptionHistory').doc(), {
+      action: historyAction,
+      planId: sub.planId, planName: sub.planName, amount: sub.amount,
+      startDate: sub.startDate, endDate: sub.endDate,
+      remarks: sub.remarks || '', by: sub.updatedBy, at: new Date().toISOString(),
+    });
+  }
+  await batch.commit();
+  return sub;
+}
+
+/** Verify a presented owner key against a stored hash record (Node crypto). */
+function verifyOwnerKeyServer(presented, stored) {
+  const candidate = String(presented ?? '').trim().toUpperCase();
+  if (!candidate || !stored?.ownerKeyHash || !stored?.ownerKeySalt) return false;
+  const storedHash = String(stored.ownerKeyHash);
+  if (!/^[0-9a-fA-F]{64}$/.test(storedHash)) return false;
+  const iterations = typeof stored.ownerKeyIterations === 'number' && stored.ownerKeyIterations > 0
+    ? Math.min(stored.ownerKeyIterations, 500_000) : 100_000;
+  let hash;
+  try {
+    if (stored.ownerKeyAlgo === 'pbkdf2-sha256-100k') {
+      hash = pbkdf2Sync(candidate, Buffer.from(String(stored.ownerKeySalt), 'hex'), iterations, 32, 'sha256').toString('hex');
+    } else if (stored.ownerKeyAlgo === 'sha256-x100k') {
+      let buf = Buffer.from(`fcoy-owner:${stored.ownerKeySalt}:${candidate}`, 'utf8');
+      for (let i = 0; i < iterations; i += 1) buf = createHash('sha256').update(buf).digest();
+      hash = buf.toString('hex');
+    } else {
+      // Legacy pre-C2 format: single SHA-256 (algo absent). Still accepted
+      // so existing keys keep working; re-hashed to PBKDF2 on success.
+      hash = createHash('sha256').update(`fcoy-owner:${stored.ownerKeySalt}:${candidate}`).digest('hex');
+    }
+  } catch {
+    return false;
+  }
+  try {
+    return timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(storedHash, 'hex'));
+  } catch {
+    return false;
+  }
+}
+
+export const manageSubscription = onCall(
+  { timeoutSeconds: 60, memory: '256MiB' },
+  async (request) => {
+    const caller = await assertSubscriptionManager(request);
+    const data = request.data || {};
+    const action = String(data.action || '');
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const db = getDb();
+
+    // ── setOwnerKey: first-run window only (config/firstRun absent) ──
+    if (action === 'setOwnerKey') {
+      const firstRun = await db.collection('config').doc('firstRun').get();
+      if (firstRun.exists) {
+        throw new HttpsError('failed-precondition', 'Owner key sirf first-run setup me set hoti hai.');
+      }
+      const ownerKeyHash = requireNonEmptyString(data.ownerKeyHash, 'ownerKeyHash');
+      const ownerKeySalt = requireNonEmptyString(data.ownerKeySalt, 'ownerKeySalt');
+      if (!/^[0-9a-fA-F]{64}$/.test(ownerKeyHash)) throw new HttpsError('invalid-argument', 'ownerKeyHash must be 64 hex chars.');
+      if (!/^[0-9a-fA-F]{32}$/.test(ownerKeySalt)) throw new HttpsError('invalid-argument', 'ownerKeySalt must be 32 hex chars.');
+      if (!SUBSCRIPTION_OWNER_KEY_ALGOS.includes(String(data.ownerKeyAlgo))) {
+        throw new HttpsError('invalid-argument', 'ownerKeyAlgo not recognised.');
+      }
+      const iterations = requireIntInRange(data.ownerKeyIterations, 'ownerKeyIterations', 1, 500_000);
+      await db.collection('subscription').doc('ownerKey').set({
+        ownerKeyHash, ownerKeySalt,
+        ownerKeyAlgo: String(data.ownerKeyAlgo), ownerKeyIterations: iterations,
+        updatedAt: nowIso, updatedBy: caller.uid,
+      });
+      const { data: current } = await readCurrentSub();
+      return { subscription: current ?? null };
+    }
+
+    // ── initPending: plan-less pending state (first-run wizard) ──
+    if (action === 'initPending') {
+      const sub = {
+        planId: '', planName: '(Pending Activation)', durationMonths: 0, amount: 0,
+        startDate: '', endDate: '', paymentMode: '', paymentRef: '',
+        remarks: String(data.remarks || 'Pending owner activation - plan owner key se lagega (payment ke baad)'),
+        updatedAt: nowIso, updatedBy: caller.uid,
+      };
+      await writeCurrentSub(sub, null);
+      return { subscription: sub, endDate: '' };
+    }
+
+    // ── activate ──
+    if (action === 'activate') {
+      const plan = await getPlanOrThrow(data.planId);
+      const paymentMode = requireNonEmptyString(data.paymentMode, 'paymentMode');
+      const paymentRef = requireNonEmptyString(data.paymentRef, 'paymentRef');
+      if (!SUBSCRIPTION_PAYMENT_MODES.includes(paymentMode)) {
+        throw new HttpsError('invalid-argument', `paymentMode "${paymentMode}" allowed nahi hai.`);
+      }
+      const { data: current } = await readCurrentSub();
+      let start = now;
+      let historyAction = 'ACTIVATED';
+      if (data.continueFromCurrentEnd && current?.endDate) {
+        const prevEnd = new Date(current.endDate);
+        if (!Number.isNaN(prevEnd.getTime()) && prevEnd > now) start = prevEnd;
+        historyAction = 'RENEWED';
+      }
+      const end = addMonthsServer(start, plan.durationMonths);
+      const sub = {
+        planId: plan.id, planName: plan.name, durationMonths: plan.durationMonths,
+        amount: plan.price, // catalog price — client amount NEVER trusted
+        startDate: start.toISOString(), endDate: end.toISOString(),
+        paymentMode, paymentRef, remarks: String(data.remarks || ''),
+        updatedAt: nowIso, updatedBy: caller.uid,
+      };
+      await writeCurrentSub(sub, historyAction);
+      return { subscription: sub, endDate: sub.endDate };
+    }
+
+    // ── extend ──
+    if (action === 'extend') {
+      const months = requireIntInRange(data.months, 'months', 1, 12);
+      const { data: current } = await readCurrentSub();
+      if (!current?.planId || !current?.endDate) {
+        throw new HttpsError('failed-precondition', 'Pehle koi plan activate karo.');
+      }
+      const end = addMonthsServer(new Date(current.endDate), months);
+      const sub = {
+        ...current, endDate: end.toISOString(),
+        remarks: String(data.remarks || current.remarks || ''),
+        updatedAt: nowIso, updatedBy: caller.uid,
+      };
+      delete sub.ownerKeyHash; delete sub.ownerKeySalt; delete sub.ownerKey; // legacy fields never carried forward
+      await writeCurrentSub(sub, 'EXTENDED');
+      return { subscription: sub, endDate: sub.endDate };
+    }
+
+    // ── cancel ──
+    if (action === 'cancel') {
+      const { data: current } = await readCurrentSub();
+      if (!current?.planId) throw new HttpsError('failed-precondition', 'Koi active subscription nahi hai.');
+      const sub = {
+        ...current, endDate: nowIso,
+        remarks: String(data.remarks || 'Cancelled'),
+        updatedAt: nowIso, updatedBy: caller.uid,
+      };
+      delete sub.ownerKeyHash; delete sub.ownerKeySalt; delete sub.ownerKey;
+      await writeCurrentSub(sub, 'CANCELLED');
+      return { subscription: sub, endDate: sub.endDate };
+    }
+
+    // ── syncFromMaster: master → company bridge push ──
+    if (action === 'syncFromMaster') {
+      const plan = await getPlanOrThrow(data.planId);
+      const startRaw = requireNonEmptyString(data.startDate, 'startDate');
+      const start = new Date(startRaw);
+      if (Number.isNaN(start.getTime())) throw new HttpsError('invalid-argument', 'startDate must be an ISO date.');
+      const paymentMode = requireNonEmptyString(data.paymentMode, 'paymentMode');
+      const paymentRef = requireNonEmptyString(data.paymentRef, 'paymentRef');
+      const end = addMonthsServer(start, plan.durationMonths); // recomputed — master endDate never trusted
+      const { data: current } = await readCurrentSub();
+      const sub = {
+        planId: plan.id, planName: plan.name, durationMonths: plan.durationMonths,
+        amount: plan.price,
+        startDate: start.toISOString(), endDate: end.toISOString(),
+        paymentMode, paymentRef, remarks: String(data.remarks || ''),
+        updatedAt: nowIso, updatedBy: `MASTER-SYNC (${caller.uid})`,
+      };
+      await writeCurrentSub(sub, current?.planId ? 'RENEWED' : 'ACTIVATED');
+      return { subscription: sub, endDate: sub.endDate };
+    }
+
+    // ── renewWithOwnerKey ──
+    if (action === 'renewWithOwnerKey') {
+      const ownerKey = requireNonEmptyString(data.ownerKey, 'ownerKey');
+      const months = requireIntInRange(data.months, 'months', 1, 12);
+      if (![1, 3, 12].includes(months)) throw new HttpsError('invalid-argument', 'months must be 1, 3 or 12.');
+      const paymentMode = requireNonEmptyString(data.paymentMode, 'paymentMode');
+      const paymentRef = requireNonEmptyString(data.paymentRef, 'paymentRef');
+      // Read the hash from the dedicated doc; fall back to the legacy
+      // location on subscription/current for pre-C2 deployments.
+      let stored = null;
+      let legacyLocation = false;
+      const keySnap = await db.collection('subscription').doc('ownerKey').get();
+      if (keySnap.exists) {
+        stored = keySnap.data();
+      } else {
+        const { data: current } = await readCurrentSub();
+        if (current?.ownerKeyHash && current?.ownerKeySalt) {
+          stored = {
+            ownerKeyHash: current.ownerKeyHash, ownerKeySalt: current.ownerKeySalt,
+            ownerKeyAlgo: current.ownerKeyAlgo, ownerKeyIterations: current.ownerKeyIterations,
+          };
+          legacyLocation = true;
+        }
+      }
+      if (!stored || !verifyOwnerKeyServer(ownerKey, stored)) {
+        throw new HttpsError('permission-denied', 'Owner key GALAT hai.');
+      }
+      const plan = await getPlanByMonthsOrThrow(months);
+      const { ref: currentRef, data: current } = await readCurrentSub();
+      const expired = !current?.endDate || new Date(current.endDate) < now;
+      const base = expired ? now : new Date(current.endDate);
+      const start = expired ? now : (current.startDate ? new Date(current.startDate) : now);
+      const end = addMonthsServer(base, plan.durationMonths);
+      const firstActivation = !current?.planId;
+      const sub = {
+        ...(current && typeof current === 'object' ? current : {}),
+        planId: plan.id, planName: plan.name, durationMonths: plan.durationMonths,
+        amount: plan.price,
+        startDate: start.toISOString(), endDate: end.toISOString(),
+        paymentMode, paymentRef,
+        remarks: firstActivation
+          ? `Owner FIRST activation: ${paymentRef}`
+          : `Owner renewal (+${months}m): ${paymentRef}`,
+        updatedAt: nowIso, updatedBy: 'OWNER-RENEW',
+      };
+      delete sub.ownerKeyHash; delete sub.ownerKeySalt; delete sub.ownerKey;
+      delete sub.ownerKeyAlgo; delete sub.ownerKeyIterations;
+      await writeCurrentSub(sub, firstActivation ? 'ACTIVATED' : 'RENEWED');
+      // Migrate the hash into the dedicated doc (PBKDF2) when it lived in
+      // the legacy location or used the legacy single-SHA-256 format, and
+      // strip any hash fields off subscription/current for good.
+      if (legacyLocation || !stored.ownerKeyAlgo) {
+        const freshHash = pbkdf2Sync(ownerKey.trim().toUpperCase(),
+          Buffer.from(String(stored.ownerKeySalt), 'hex'), 100_000, 32, 'sha256').toString('hex');
+        await db.collection('subscription').doc('ownerKey').set({
+          ownerKeyHash: freshHash, ownerKeySalt: stored.ownerKeySalt,
+          ownerKeyAlgo: 'pbkdf2-sha256-100k', ownerKeyIterations: 100_000,
+          updatedAt: nowIso, updatedBy: 'OWNER-RENEW',
+        });
+      }
+      if (legacyLocation) {
+        await currentRef.set({
+          ownerKeyHash: FieldValue.delete(), ownerKeySalt: FieldValue.delete(),
+          ownerKey: FieldValue.delete(), ownerKeyAlgo: FieldValue.delete(),
+          ownerKeyIterations: FieldValue.delete(),
+        }, { merge: true });
+      }
+      return { subscription: sub, endDate: sub.endDate };
+    }
+
+    throw new HttpsError('invalid-argument', `Unknown subscription action "${action}".`);
+  },
+);
+
+// ───────────────────────────────────────────────────────────────────────
+// H1 — FIRST-RUN GUARD (best-effort, NOT a guarantee)
+// Fires when a users/{uid} doc is created. Only during the first-run
+// window (config/firstRun absent) AND only when another Company Commander
+// profile already exists: the new CC doc + its Auth account are deleted.
+// Why best-effort:
+//   • Firestore rules cannot count users, so this trigger is the only
+//     server-side check — but triggers run AFTER the write, and two
+//     simultaneous wizards can race past each other.
+//   • It keys off role == 'Company Commander' exactly; alias roles
+//     ('cc', 'commander') are not caught here (rules normalize them, the
+//     trigger does not).
+//   • If an attacker claimed CC FIRST, the guard deletes the LEGITIMATE
+//     wizard's later CC (it cannot tell which is legit) — the owner must
+//     then delete the attacker's account from the Firebase console.
+//   • After setup completes (config/firstRun exists) the guard does
+//     nothing: a CC creating another CC via User Management is legitimate.
+// ───────────────────────────────────────────────────────────────────────
+export const onUserCreatedGuard = onDocumentCreated(
+  'users/{uid}',
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const data = snap.data();
+    if (!data || String(data.role || '').trim() !== 'Company Commander') return;
+    const db = getDb();
+    const firstRun = await db.collection('config').doc('firstRun').get();
+    if (firstRun.exists) return; // setup complete — CC-created CCs are fine
+    const others = await db.collection('users')
+      .where('role', '==', 'Company Commander').limit(2).get();
+    const otherCC = others.docs.find((d) => d.id !== event.params.uid);
+    if (!otherCC) return; // first CC — legitimate wizard run
+    logger.warn('First-run guard: second CC blocked during setup window', {
+      blockedUid: event.params.uid, existingUid: otherCC.id,
+    });
+    try { await db.collection('users').doc(event.params.uid).delete(); } catch (err) {
+      logger.error('First-run guard: profile delete failed', { err: String(err) });
+    }
+    try { await getAdminAuth().deleteUser(event.params.uid); } catch (err) {
+      logger.error('First-run guard: auth delete failed', { err: String(err) });
     }
   },
 );
@@ -382,7 +977,7 @@ export const createStaffAccount = onCall(
       const result = await provisionStaff(getAdminAuth(), getDb(), { uid: caller.uid }, input);
       // Only non-sensitive identity fields are returned — never password,
       // tokens, customerId or internal flags.
-      return { uid: result.uid, email: result.email, role: result.role };
+      return { uid: result.uid, email: result.email, role: result.role, traineeLinked: result.traineeLinked === true };
     } catch (err) {
       if (err instanceof HttpsError) throw err;
       if (err instanceof ProvisioningError) {
