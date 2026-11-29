@@ -7,7 +7,7 @@ import { Bot, Trash2, AlertCircle, Sparkles, Loader2, Database } from "lucide-re
 import { ChatInput } from "./ChatInput";
 import { ChatMessage, type Message } from "./ChatMessage";
 import { extractWeeklyProgramFromImage } from "../api/aiAgent.api";
-import { getAIHealth, hasAnyCloudAI } from "../config/ai.config";
+import { getAIHealth, probeCloudAI } from "../config/ai.config";
 import { saveWeeklyProgramFromAI } from "../utils/actionHandler";
 import { useAuth } from "../../../contexts/AuthContext";
 import { checkQuickResponse } from "../utils/commandPatterns";
@@ -90,10 +90,19 @@ const AIAgentScreen: React.FC = () => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  // AI config check karo. Local ERP layer works even without cloud keys.
+  // C8: AI availability PROBE karo (real check, cached 5 min) — the old
+  // code just read the enable flags, so "no cloud AI" kabhi dikhta hi
+  // nahi tha. Local ERP layer works even without cloud keys.
   useEffect(() => {
-    setAIHealth(getAIHealth());
-    setCloudAIMissing(!hasAnyCloudAI());
+    let cancelled = false;
+    probeCloudAI().then((probe) => {
+      if (cancelled) return;
+      setCloudAIMissing(!probe.available);
+      setAIHealth(getAIHealth());
+    }).catch(() => {
+      if (!cancelled) setCloudAIMissing(true);
+    });
+    return () => { cancelled = true; };
   }, []);
 
   // Naya message add karo list mein
@@ -114,45 +123,20 @@ const handleSend = async (userText: string) => {
   setIsLoading(true);
 
   try {
-    // ── Layer 1: Greeting / thanks / bye — bina API ke, 0ms ──
-    const quick = checkQuickResponse(userText);
-    if (quick.matched && quick.action !== "help") {
-      addMessage({
-        type: "ai",
-        text: quick.reply || "👍",
-        details: "⚡ Instant (no API used)",
-        status: "success",
-      });
-      setIsLoading(false);
-      return;
-    }
-
-    // ── Layer 2: Fast path — aam sawaal bina AI ke (0 token, instant) ──
-    // Agar pattern match na ho to null aata hai aur poora AI agent chalta hai.
-    try {
-      const fast = await tryFastPath(userText);
-      if (fast) {
-        addMessage({
-          type: "ai",
-          text: fast.reply,
-          details: `✅ ${fast.toolSummary}\n\n━━━━━━━━━━\n⚡ Direct DB query • 0 AI tokens used`,
-          status: "success",
-        });
-        setIsLoading(false);
-        return;
-      }
-    } catch (e) {
-      console.warn("Fast path fail, AI agent chala rahe hain:", e);
-    }
-
-    // ── Confirmation handshake: user said "haan" after a pending write ──
+    // ── H13: Confirmation handshake FIRST — quick-response / fast-path se
+    // pehle. Pending write par bare "haan/ok/yes/theek hai" confirmation
+    // hai, greeting nahi — use checkQuickResponse ke ACK matcher se
+    // bachana zaroori hai (pehle wahi nigal jaata tha aur write pending
+    // reh jaata tha).
     let confirmToken: string | undefined;
+    let pendingAction: string | undefined;
     if (pendingWrite && CONFIRM_WORDS.test(userText.trim())) {
       confirmToken = pendingWrite.token;
+      pendingAction = pendingWrite.action;
     }
 
-    // ── Layer 3: Asli AI Agent — tools ke saath live database ──
     // Trusted context: authenticated user + selected batch (same as the app).
+    // Fast path se pehle banao — use bhi batch scope chahiye (M9).
     const agentCtx = await buildAgentContext(
       {
         uid: user?.uid,
@@ -165,6 +149,40 @@ const handleSend = async (userText: string) => {
     );
     void allBatches;
 
+    if (!confirmToken) {
+      // ── Layer 1: Greeting / thanks / bye — bina API ke, 0ms ──
+      const quick = checkQuickResponse(userText, { confirmationPending: !!pendingWrite });
+      if (quick.matched && quick.action !== "help") {
+        addMessage({
+          type: "ai",
+          text: quick.reply || "👍",
+          details: "⚡ Instant (no API used)",
+          status: "success",
+        });
+        setIsLoading(false);
+        return;
+      }
+
+      // ── Layer 2: Fast path — aam sawaal bina AI ke (0 token, instant) ──
+      // Agar pattern match na ho to null aata hai aur poora AI agent chalta hai.
+      try {
+        const fast = await tryFastPath(userText, agentCtx);
+        if (fast) {
+          addMessage({
+            type: "ai",
+            text: fast.reply,
+            details: `✅ ${fast.toolSummary}\n\n━━━━━━━━━━\n⚡ Direct DB query • 0 AI tokens used`,
+            status: "success",
+          });
+          setIsLoading(false);
+          return;
+        }
+      } catch (e) {
+        console.warn("Fast path fail, AI agent chala rahe hain:", e);
+      }
+    }
+
+    // ── Layer 3: Asli AI Agent — tools ke saath live database ──
     const answer = await runAgent(
       userText,
       {
@@ -187,7 +205,7 @@ const handleSend = async (userText: string) => {
           role: (m.type === "user" ? "user" : "assistant") as "user" | "assistant",
           content: m.text,
         })),
-      { confirmationToken: confirmToken },
+      { confirmationToken: confirmToken, pendingAction },
     );
 
     // Track a write awaiting confirmation, or clear once executed.
@@ -235,6 +253,16 @@ const handleSend = async (userText: string) => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (imageLoading || isLoading) return;
+    // C8: image extraction needs cloud AI (Gemini) — no backend, no upload.
+    if (cloudAIMissing) {
+      addMessage({
+        type: "ai",
+        text: "❌ Image upload abhi available nahi hai — cloud AI reachable nahi hai. Backend AI functions deploy hone par ye kaam karega.",
+        status: "error",
+      });
+      e.target.value = "";
+      return;
+    }
 
     setImageLoading(true);
 
@@ -335,11 +363,11 @@ const handleSend = async (userText: string) => {
           {/* Image Upload Button */}
           <label
             className={`w-8 h-8 flex items-center justify-center rounded-sm transition-colors cursor-pointer ${
-              imageLoading || isLoading
+              imageLoading || isLoading || cloudAIMissing
                 ? "bg-purple-900 cursor-not-allowed"
                 : "bg-purple-600 hover:bg-purple-500"
             }`}
-            title="Weekly Program ki image upload karo"
+            title={cloudAIMissing ? "Image upload unavailable — cloud AI reachable nahi hai" : "Weekly Program ki image upload karo"}
           >
             {imageLoading ? (
               <Loader2 size={14} className="animate-spin" />
@@ -371,7 +399,10 @@ const handleSend = async (userText: string) => {
         <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 flex items-center gap-2 text-amber-800 text-xs flex-shrink-0">
           <AlertCircle size={14} />
           <span>
-            Local ERP AI active hai. Natural-language cloud AI ke liye backend AI functions deploy karo (secrets server-side rehte hain).
+            Local ERP AI active hai. Natural-language cloud AI abhi available nahi hai
+            {aiHealth.cloudProbeReason && aiHealth.cloudProbeReason !== 'unknown'
+              ? ` (${aiHealth.cloudProbeReason === 'not-authorized' ? 'sirf Company Commander use kar sakta hai' : aiHealth.cloudProbeReason === 'not-configured' ? 'backend me AI key configure nahi hai' : 'backend reachable nahi hai'})`
+              : ''} — backend AI functions deploy karo (secrets server-side rehte hain).
           </span>
         </div>
       )}
