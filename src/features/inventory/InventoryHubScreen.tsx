@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { collection, getDocs } from 'firebase/firestore';
+import { collection, getDocs, limit, query } from 'firebase/firestore';
 import { AlertTriangle, Archive, ArrowRight, Boxes, CheckCircle2, CircleDollarSign, RefreshCw, ShieldAlert, ShoppingCart, Users } from 'lucide-react';
 import { db } from '../../config/firebase';
 import { useBatch } from '../../contexts/BatchContext';
@@ -19,6 +19,11 @@ export const InventoryHubScreen: React.FC = () => {
   const [issues, setIssues] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  // H11: rows are paginated at 50/page; Firestore reads are capped at
+  // 200 docs per ledger (was: whole collections, unbounded).
+  const [page, setPage] = useState(0);
+  const PAGE_SIZE = 50;
+  const READ_LIMIT = 200;
 
   const inBatch = useCallback((row: Row) => {
     // batchId wale docs: sirf selected batch ke. Legacy (bina batchId):
@@ -31,7 +36,7 @@ export const InventoryHubScreen: React.FC = () => {
   const load = useCallback(async () => {
     setLoading(true); setError('');
     try {
-      const read = async (name: string) => (await getDocs(collection(db, name))).docs.map(d => ({ id: d.id, ...d.data() }));
+      const read = async (name: string) => (await getDocs(query(collection(db, name), limit(READ_LIMIT)))).docs.map(d => ({ id: d.id, ...d.data() }));
       const [a, p, i] = await Promise.all([read('company_assets_expenses'), read('training_fund_expenses'), read('issue_records')]);
       setAssets(a); setPurchases(p); setIssues(i);
     } catch (e) { console.error(e); setError('Inventory data could not be loaded. Please refresh.'); }
@@ -68,13 +73,27 @@ export const InventoryHubScreen: React.FC = () => {
       <button onClick={load} className="flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-black uppercase hover:bg-slate-50"><RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Refresh</button>
     </header>
     <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-3 shadow-sm"><span className="text-xs font-black uppercase text-slate-500">Batch view</span>{currentBatch && <Badge tone="bg-emerald-100 text-emerald-700">{currentBatch.batchNumber} — {currentBatch.batchName}</Badge>}<span className="text-[11px] font-semibold text-slate-400">Header ke batch switcher se badlo — yahan do batches ka data kabhi mix nahi hota</span></div>
-    {error && <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm font-semibold text-red-700">{error}</div>}
+    {error && <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm font-semibold text-red-700 flex items-center gap-3">{error}<button type="button" onClick={load} className="ml-auto font-bold underline">Retry</button></div>}
     <div className="grid grid-cols-2 gap-3 lg:grid-cols-4"><Stat label="Asset valuation" value={`₹${valuation.toLocaleString('en-IN')}`} tone="border-emerald-500" icon={CircleDollarSign} /><Stat label="Low stock alerts" value={lowStock} tone="border-amber-500" icon={AlertTriangle} /><Stat label="Total issued items" value={totalIssued} tone="border-blue-500" icon={Users} /><Stat label="Damaged units" value={totalDamaged} tone="border-red-500" icon={ShieldAlert} /></div>
-    <div className="flex flex-wrap gap-2 rounded-xl bg-slate-900 p-2">{([['assets','🏛️ Company Assets Ledger'],['kit','👟 Training Kit Stock & Issue'],['damage','📉 Damage & Disposed Registry']] as const).map(([key, label]) => <button key={key} onClick={() => setTab(key)} className={`rounded-lg px-4 py-2.5 text-sm font-black ${tab === key ? 'bg-white text-slate-900' : 'text-slate-300 hover:bg-slate-800'}`}>{label}</button>)}</div>
+    <div className="flex flex-wrap gap-2 rounded-xl bg-slate-900 p-2">{([['assets','🏛️ Company Assets Ledger'],['kit','👟 Training Kit Stock & Issue'],['damage','📉 Damage & Disposed Registry']] as const).map(([key, label]) => <button key={key} onClick={() => { setTab(key); setPage(0); }} className={`rounded-lg px-4 py-2.5 text-sm font-black ${tab === key ? 'bg-white text-slate-900' : 'text-slate-300 hover:bg-slate-800'}`}>{label}</button>)}</div>
     {loading ? <div className="rounded-xl bg-white p-12 text-center text-sm text-slate-500">Loading ledgers…</div> : <>
-      {tab === 'assets' && <Ledger title="Company Assets Ledger" subtitle="Permanent company property · active, damaged and disposed quantities" rows={assetRows} type="asset" onManage={() => navigate('/company-assets-fund')} Badge={Badge} />}
-      {tab === 'kit' && <Ledger title="Training Kit Stock & Issue" subtitle="Trainee essentials · available stock is purchased minus issued" rows={kitRows} type="kit" onManage={() => navigate('/issue-kit')} Badge={Badge} />}
-      {tab === 'damage' && <Ledger title="Damage & Disposed Registry" subtitle="Central register for loss, damage and disposal across the selected batch" rows={damaged} type="damage" onManage={() => navigate('/company-assets-fund')} Badge={Badge} />}
+      {tab === 'assets' && <Ledger title="Company Assets Ledger" subtitle="Permanent company property · active, damaged and disposed quantities" rows={assetRows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)} type="asset" onManage={() => navigate('/company-assets-fund')} Badge={Badge} />}
+      {tab === 'kit' && <Ledger title="Training Kit Stock & Issue" subtitle="Trainee essentials · available stock is purchased minus issued" rows={kitRows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)} type="kit" onManage={() => navigate('/issue-kit')} Badge={Badge} />}
+      {tab === 'damage' && <Ledger title="Damage & Disposed Registry" subtitle="Central register for loss, damage and disposal across the selected batch" rows={damaged.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)} type="damage" onManage={() => navigate('/company-assets-fund')} Badge={Badge} />}
+      {(() => {
+        const total = tab === 'assets' ? assetRows.length : tab === 'kit' ? kitRows.length : damaged.length;
+        const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+        return (
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 shadow-sm">
+            <span>Showing {total === 0 ? 0 : page * PAGE_SIZE + 1}–{Math.min(total, (page + 1) * PAGE_SIZE)} of {total} rows (50 per page; reads capped at {READ_LIMIT} docs per ledger — use the fund screens for full history).</span>
+            <span className="flex items-center gap-2">
+              <button type="button" aria-label="Previous page" disabled={page === 0} onClick={() => setPage((v) => Math.max(0, v - 1))} className="rounded-lg border border-slate-300 px-3 py-1.5 font-bold disabled:opacity-40">← Prev</button>
+              <span>Page {page + 1} / {pages}</span>
+              <button type="button" aria-label="Next page" disabled={page + 1 >= pages} onClick={() => setPage((v) => Math.min(pages - 1, v + 1))} className="rounded-lg border border-slate-300 px-3 py-1.5 font-bold disabled:opacity-40">Next →</button>
+            </span>
+          </div>
+        );
+      })()}
     </>}
   </div>;
 };
