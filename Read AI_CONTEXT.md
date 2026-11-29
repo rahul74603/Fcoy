@@ -1,3 +1,15 @@
+> # ⚠️ STALE / SUPERSEDED — DO NOT USE AS A SOURCE OF TRUTH
+>
+> This file (marked 2026-11-29) is not an AI doc at all — it is a stale
+> concatenation of old snapshots (it opens with a `v0.1 Alpha`, 3-collection
+> `PROJECT_STATUS.md`). It is superseded by the November 2026 full audit:
+> `~/workspace/projects/Fcoy-analysis/ANALYSIS.md`, and by the corrected
+> `PROJECT_STATUS.md` / `AUDIT_02` / `AUDIT_03` / `AUDIT_06` / `AUDIT_09` /
+> `AI_AGENT_BLUEPRINT.md` in this repo. Kept for history only; do not quote
+> versions, collection counts, routes or test claims from it.
+>
+> ---
+
 # PROJECT_STATUS.md
 
 # BSF TRAINING COMMAND ERP
