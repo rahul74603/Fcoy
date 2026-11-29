@@ -11,7 +11,7 @@ import {
   ArrowDownToLine, ArrowUpFromLine
 } from 'lucide-react';
 
-import { collection, getDocs } from 'firebase/firestore';
+import { collection, getDocs, limit, query } from 'firebase/firestore';
 import { db } from '../../config/firebase';
 import { showDoc } from '../../utils/devDataFilter';
 import { toJSDate } from '../../utils/date.utils';
@@ -317,9 +317,14 @@ export const ReportsScreen: React.FC = () => {
   const belongsToActiveBatch = (data: any) => Boolean(activeBatch && data.batchId === activeBatch.id);
 
   // ─── SAFE COLLECTION FETCHER ─────────────
+  // H11: every collection read is capped (was: whole collections, unbounded).
+  // 500 is a guard against unbounded growth, not a page — aggregates are
+  // computed over at most 500 docs per collection. True server-side
+  // aggregation is still outstanding work (see report).
+  const REPORT_READ_LIMIT = 500;
   const safeFetch = async (collName: string) => {
     try {
-      const snap = await getDocs(collection(db, collName));
+      const snap = await getDocs(query(collection(db, collName), limit(REPORT_READ_LIMIT)));
       // 🧪 dev-tagged docs non-dev users ko nahi dikhenge
       return snap.docs.filter(d => showDoc(d.data() as Record<string, unknown>));
     } catch (err) {
@@ -1915,8 +1920,9 @@ export const ReportsScreen: React.FC = () => {
             Central Reports Generation
           </h1>
           <p className="text-xs text-slate-500 font-semibold mt-0.5">
-            Trainee · Inventory · Finance · Performance — All Reports with Item Names & Vendor Details
+            Trainee · Inventory · Finance · Performance — All Reports with Item Names &amp; Vendor Details
           </p>
+          <p className="text-[10px] text-amber-700 font-semibold mt-0.5">Note: each collection is read capped at {REPORT_READ_LIMIT} documents — totals reflect the capped set, not the full history.</p>
         </div>
         <button onClick={fetchAllData} disabled={loading}
           className="flex items-center gap-1.5 text-[11px] font-bold uppercase border border-slate-300 px-3 py-1.5 hover:bg-slate-50 disabled:opacity-50 rounded">
