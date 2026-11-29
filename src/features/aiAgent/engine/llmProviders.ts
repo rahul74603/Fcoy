@@ -125,9 +125,34 @@ export async function chatGroq(opts: GroqOpts): Promise<any> {
 // ───────────────────────────────────────────────────────────────────────
 const GEMINI_FALLBACKS = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
 
-async function geminiViaBackend(contents: any[], systemInstruction: string): Promise<any> {
+/**
+ * Convert OpenAI-format tool schemas to Gemini's functionDeclarations
+ * shape (H7). Gemini's generateContent expects
+ *   tools: [{ functionDeclarations: [{ name, description, parameters }] }]
+ * — the old code forwarded the OpenAI `{type:'function', function:{…}}`
+ * wrappers verbatim (and the server forwards `tools` verbatim), so
+ * Gemini never returned functionCalls. Parameters are the same JSON
+ * Schema subset on both sides, so they pass through unchanged.
+ * Exported for the pure-function tests.
+ */
+export function toGeminiTools(tools?: ToolDef[]): Array<{ functionDeclarations: Array<{ name: string; description: string; parameters: any }> }> | undefined {
+  if (!tools?.length) return undefined;
+  return [{
+    functionDeclarations: tools.map((t) => ({
+      name: t.function.name,
+      description: t.function.description,
+      parameters: t.function.parameters,
+    })),
+  }];
+}
+
+async function geminiViaBackend(contents: any[], systemInstruction: string, tools?: ToolDef[]): Promise<any> {
+  const geminiTools = toGeminiTools(tools);
   try {
-    const data: any = await backendCallGemini({ contents, generationConfig: { temperature: 0.1, maxOutputTokens: 1200 }, systemInstruction: { parts: [{ text: systemInstruction }] } } as any);
+    // Server contract (functions/index.js aiGemini): it reads `tools` from
+    // request.data and forwards it VERBATIM to Gemini — so the client must
+    // send the Gemini functionDeclarations shape, not OpenAI's.
+    const data: any = await backendCallGemini({ contents, generationConfig: { temperature: 0.1, maxOutputTokens: 1200 }, systemInstruction: { parts: [{ text: systemInstruction }] }, ...(geminiTools ? { tools: geminiTools } : {}) } as any);
     if (data?.candidates?.[0]?.content?.parts) return data;
     // If backend returned a normalized text payload
     if (typeof data?.text === 'string') {
@@ -139,10 +164,10 @@ async function geminiViaBackend(contents: any[], systemInstruction: string): Pro
   }
 }
 
-export async function chatGemini(contents: any[], systemInstruction: string, _tools?: ToolDef[]): Promise<any> {
+export async function chatGemini(contents: any[], systemInstruction: string, tools?: ToolDef[]): Promise<any> {
   if (shouldUseBackend() && !isCool('gemini-backend')) {
     try {
-      return await geminiViaBackend(contents, systemInstruction);
+      return await geminiViaBackend(contents, systemInstruction, tools);
     } catch (e: any) {
       if (e instanceof ProviderError) markCool('gemini-backend', e.kind === 'rate' ? 20000 : 8000);
     }
@@ -158,6 +183,7 @@ export async function chatGemini(contents: any[], systemInstruction: string, _to
               contents,
               systemInstruction: { parts: [{ text: systemInstruction }] },
               generationConfig: { temperature: 0.1, maxOutputTokens: 1200 },
+              ...(toGeminiTools(tools) ? { tools: toGeminiTools(tools) } : {}),
             }),
           });
           if (res.status === 429) { await sleep(600); continue; }
@@ -180,31 +206,6 @@ function mapBackendError(e: any): ProviderError {
   return new ProviderError('server', msg);
 }
 
-/**
- * Bounded failover chat: Groq first; on provider failure Gemini. Retries are
- * capped (maxAttempts) with exponential backoff. Never loops forever.
- */
-export async function chatWithFailover(
-  opts: GroqOpts,
-  geminiContents: () => { contents: any[]; system: string },
-  maxAttempts = 2,
-): Promise<{ provider: 'groq' | 'gemini'; data: any }> {
-  let lastErr: any = null;
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    try {
-      const data = await chatGroq(opts);
-      return { provider: 'groq', data };
-    } catch (e) {
-      lastErr = e;
-      await sleep(Math.min(500 * 2 ** attempt, 2000));
-    }
-  }
-  try {
-    const g = geminiContents();
-    const data = await chatGemini(g.contents, g.system, opts.tools);
-    return { provider: 'gemini', data };
-  } catch (e2) {
-    lastErr = e2;
-  }
-  throw lastErr ?? new ProviderError('unavailable', 'All AI providers failed');
-}
+// NOTE (M18): the old chatWithFailover() helper was deleted — it had no
+// callers and agentLoop.ts already implements the same bounded
+// Groq → Gemini failover inline. Do not re-add a second failover path.
