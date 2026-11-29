@@ -11,6 +11,27 @@ import { db } from '../../../config/firebase';
 import { showDoc } from '../../../utils/devDataFilter';
 import { resolveDatePhrase, dateMatches } from './dateResolve';
 
+/**
+ * Extract a YYYY-MM-DD date from a finance row. Dates are stored mixed:
+ * ISO strings ("2026-09-15"), Firestore Timestamps (toDate()/seconds), or
+ * plain Date objects. String(r.date) on a Timestamp gives garbage
+ * ("[object Object]" / seconds-since-epoch), which silently zeroed every
+ * month total — hence this helper. Exported for the pure-function tests.
+ */
+export function recordDateISO(r: any): string {
+  const v = r?.date ?? r?.expenseDate ?? r?.createdAt ?? null;
+  if (!v) return '';
+  if (typeof v === 'object' && typeof v.toDate === 'function') {
+    const d = v.toDate();
+    return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
+  }
+  if (typeof v === 'object' && typeof v.seconds === 'number') {
+    return new Date(v.seconds * 1000).toISOString().slice(0, 10);
+  }
+  if (v instanceof Date) return Number.isNaN(v.getTime()) ? '' : v.toISOString().slice(0, 10);
+  return String(v).slice(0, 10);
+}
+
 const num = (v: any): number => {
   if (typeof v === 'number') return v;
   const n = parseFloat(String(v ?? '').replace(/[^0-9.\-]/g, ''));
@@ -63,7 +84,7 @@ export async function getFundBalance(fundName?: string): Promise<FundBalance[]> 
       const rows = await fetchAll(c);
       recoveries += rows.reduce((s, r) => s + num(r.amount ?? r.paidAmount ?? r.recoveredAmount), 0);
     }
-    out.push({ fund: f.fund, collections, expenses, recoveries, balance: collections - expenses });
+    out.push({ fund: f.fund, collections, expenses, recoveries, balance: collections + recoveries - expenses });
   }
   return out;
 }
@@ -71,6 +92,7 @@ export async function getFundBalance(fundName?: string): Promise<FundBalance[]> 
 export interface FinanceSummary {
   totalCollections: number;
   totalExpenses: number;
+  totalRecoveries: number;
   netBalance: number;
   monthExpenses: number;
   monthCollections: number;
@@ -92,22 +114,27 @@ export async function getFinanceSummary(opts: { phrase?: string } = {}): Promise
 
   const totalExpenses = allExpenses.reduce((s, r) => s + num(r.amount), 0);
   const totalCollections = allCollections.reduce((s, r) => s + num(r.amount), 0);
+  // Recoveries are money back in (same basis as getFundBalance).
+  const recoveryRows = await fetchAll('training_fund_recoveries');
+  const totalRecoveries = recoveryRows.reduce((s, r) => s + num(r.amount ?? r.paidAmount ?? r.recoveredAmount), 0);
 
-  // Month filtering (this month or resolved range)
+  // Date-range filtering: an explicit phrase ("is month", "last month",
+  // "15 Sep..") wins; otherwise this month. Uses recordDateISO so
+  // Firestore Timestamps filter correctly (the old code stringified
+  // r.date, which made every month total silently 0 for Timestamp rows).
+  const range = resolved ?? resolveDatePhrase('this month');
   const inRange = (r: any) => {
-    if (!resolved) return true;
-    const day = String(r.date ?? r.expenseDate ?? r.createdAt ?? '').slice(0, 10);
+    if (!range) return true;
+    const day = recordDateISO(r);
     if (!day) return false;
-    return dateMatches(resolved, day);
+    return dateMatches(range, day);
   };
-  const thisMonth = resolveDatePhrase('this month');
   const monthExpenses = allExpenses
-    .filter((r) => thisMonth ? dateMatches(thisMonth, String(r.date ?? r.expenseDate ?? '').slice(0, 10)) : false)
+    .filter(inRange)
     .reduce((s, r) => s + num(r.amount), 0);
   const monthCollections = allCollections
-    .filter((r) => thisMonth ? dateMatches(thisMonth, String(r.date ?? '').slice(0, 10)) : false)
+    .filter(inRange)
     .reduce((s, r) => s + num(r.amount), 0);
-  void inRange;
 
   const topExpenses = [...allExpenses]
     .sort((a, b) => num(b.amount) - num(a.amount))
@@ -124,13 +151,15 @@ export async function getFinanceSummary(opts: { phrase?: string } = {}): Promise
   const vendorEntries = await fetchAll('vendor_entries');
   let pendingPayments = 0;
   for (const e of vendorEntries) {
-    pendingPayments += num(e.dueAmount ?? 0) - num(e.paidAmount ?? 0);
+    // An overpayment must not drive the total negative — clamp per entry.
+    pendingPayments += Math.max(0, num(e.dueAmount ?? 0) - num(e.paidAmount ?? 0));
   }
 
   return {
     totalCollections,
     totalExpenses,
-    netBalance: totalCollections - totalExpenses,
+    totalRecoveries,
+    netBalance: totalCollections + totalRecoveries - totalExpenses,
     monthExpenses,
     monthCollections,
     topExpenses,
