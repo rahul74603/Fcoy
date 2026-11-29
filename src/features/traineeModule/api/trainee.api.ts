@@ -67,6 +67,7 @@ export const findMyTrainee = (
   const phone = String(user.phone || '').replace(/\D/g, '');
   const byUid = trainees.find(t =>
     t.userId === user.uid || t.linkedUid === user.uid || t.uid === user.uid
+    || t.authUid === user.uid // H3: the canonical link (set by staff provisioning)
   );
   if (byUid) return byUid;
   if (email) {
