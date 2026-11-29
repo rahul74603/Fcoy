@@ -465,10 +465,10 @@ const LeaveManagementScreen: React.FC = () => {
         <div className="flex items-center justify-between">
           <div>
             <h1 className="text-xl font-bold text-gray-900">
-              Leave Management
+              Staff Leave (Staff / Ustad)
             </h1>
             <p className="text-sm text-gray-500 mt-0.5">
-              Apply, approve and track staff leaves
+              Apply, approve and track staff leaves · Trainee leave ke liye &quot;Trainee Leave&quot; screen dekhein (/leave-management). Dono alag systems hain — merge abhi product decision ke liye pending hai.
             </p>
           </div>
           <div className="flex gap-2">
