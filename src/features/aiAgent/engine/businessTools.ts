@@ -10,6 +10,7 @@
 
 import {
   collection, addDoc, getDocs, query, where, doc, getDoc, updateDoc, serverTimestamp,
+  runTransaction,
 } from 'firebase/firestore';
 import { db } from '../../../config/firebase';
 import type { ToolContext, ToolResult } from './tools';
@@ -111,42 +112,83 @@ export async function createTrainees(tcx: ToolContext, args: any): Promise<ToolR
     ]);
   }
 
-  // Next chest number IN THE TARGET BATCH (same convention as existing add flow).
-  const snap = await getDocs(query(collection(db, 'trainees'), where('batchId', '==', batch.batchId)));
-  const used = snap.docs
+  // ATOMIC (H14): all creates commit together in ONE runTransaction —
+  // the old loop addDoc'd one by one, so a mid-loop failure left a
+  // half-created batch. Chest allocation still starts from a pre-scan
+  // (see note below) and is verified afterwards.
+  //
+  // HONEST LIMIT: the web SDK's Transaction.get() accepts ONLY a
+  // DocumentReference — queries are NOT allowed inside a transaction
+  // (unlike the Admin SDK), so the "scan max(chestNo) then create" check
+  // cannot run inside the transaction. Two creates racing each other in
+  // the same instant can still allocate the same chest number; the
+  // post-write check below DETECTS that and reports it instead of
+  // silently succeeding. True cross-writer uniqueness needs a server-side
+  // mechanism (a counter/reservation doc + Firestore rules for it, or a
+  // Cloud Function) — that needs the rules/server worker, not this file.
+  const preSnap = await getDocs(query(collection(db, 'trainees'), where('batchId', '==', batch.batchId)));
+  const used = preSnap.docs
     .map((d) => parseInt(String((d.data() as any).chestNo ?? ''), 10))
     .filter((n) => !Number.isNaN(n));
   let next = used.length ? Math.max(...used) : 0;
-
-  const results: string[] = [];
-  let created = 0;
+  const assigned: { name: string; chest: number }[] = [];
   for (let i = 0; i < names.length; i += 1) {
     const name = String(names[i]).replace(/\s+\d{4,}\s*$/, '').trim(); // strip trailing service no from name
     const svc = String(names[i]).match(/(\d{4,})\s*$/)?.[1] ?? '';
     next += 1;
-    try {
-      await addDoc(collection(db, 'trainees'), {
-        name,
-        chestNo: String(next),
-        serviceNumber: args.serviceNumbers?.[i] ?? svc,
-        regNo: args.regNos?.[i] ?? '',
-        batchId: batch.batchId,
-        batchNumber: c.selectedBatch?.batchNumber ?? '',
-        batchName: c.selectedBatch?.batchName ?? '',
-        status: 'active', attn: 'P', rank: 'RCT',
-        source: 'ai-agent', addedBy: c.user.email || c.user.name,
-        createdAt: serverTimestamp(),
-      });
-      created += 1;
-      results.push(`✓ ${name} → Chest #${next}`);
-    } catch (e: any) {
-      results.push(`✗ ${name} — ${e?.message ?? 'create fail'}`);
-    }
+    assigned.push({ name, chest: next, svc } as any);
   }
 
-  // POST-WRITE VERIFY: recount the batch honestly.
+  let created = 0;
+  try {
+    await runTransaction(db, async (tx) => {
+      for (let i = 0; i < assigned.length; i += 1) {
+        const a = assigned[i] as any;
+        const ref = doc(collection(db, 'trainees'));
+        tx.set(ref, {
+          name: a.name,
+          chestNo: String(a.chest),
+          serviceNumber: args.serviceNumbers?.[i] ?? a.svc,
+          regNo: args.regNos?.[i] ?? '',
+          batchId: batch.batchId,
+          batchNumber: c.selectedBatch?.batchNumber ?? '',
+          batchName: c.selectedBatch?.batchName ?? '',
+          status: 'active', attn: 'P', rank: 'RCT',
+          source: 'ai-agent', addedBy: c.user.email || c.user.name,
+          createdAt: serverTimestamp(),
+        });
+      }
+    });
+    created = assigned.length;
+  } catch (e: any) {
+    return {
+      ok: false,
+      data: { requested: names.length, created: 0, failed: names.length },
+      summary: `Create fail hua (transaction rollback — koi trainee create nahi hua): ${e?.message ?? e}`,
+    };
+  }
+  const results = assigned.map((a) => `✓ ${a.name} → Chest #${a.chest}`);
+
+  // POST-WRITE VERIFY: recount the batch honestly + detect duplicate
+  // chest numbers in the range we just allocated (the residual race).
   const after = await getDocs(query(collection(db, 'trainees'), where('batchId', '==', batch.batchId)));
-  const failed = names.length - created;
+  const counts = new Map<string, number>();
+  after.docs.forEach((d) => {
+    const cn = String((d.data() as any).chestNo ?? '');
+    counts.set(cn, (counts.get(cn) ?? 0) + 1);
+  });
+  const dupes = assigned.filter((a) => (counts.get(String(a.chest)) ?? 0) > 1).map((a) => a.chest);
+  const failed = names.length - created + (dupes.length ? dupes.length : 0);
+  if (dupes.length) {
+    return {
+      ok: false,
+      data: { requested: names.length, created, failed, totalInBatch: after.size, duplicateChests: dupes },
+      summary:
+        `RESULT: ${created} created, par chest number race hua — duplicate chest(s): ${[...new Set(dupes)].join(', ')}. ` +
+        `Ye trainees bane hain par unme se kuch ka chest number doosre trainee se takra raha hai — Clerk screen se sahi chest assign karein.\n`
+        + results.slice(0, 20).join('\n'),
+    };
+  }
   return {
     ok: failed === 0,
     data: { requested: names.length, created, failed, totalInBatch: after.size },
@@ -187,13 +229,15 @@ export async function assignChest(tcx: ToolContext, args: any): Promise<ToolResu
     return DENY(`${trainee.name} ka chest pehle se #${targetChest} hai — kuch badalne ki zaroorat nahi.`);
   }
 
-  // Occupancy check IN THE SAME BATCH.
-  const snap = await getDocs(query(
+  // Occupancy pre-check IN THE SAME BATCH (read-only — shown in the
+  // confirm preview; the binding check+update runs in a transaction
+  // AFTER confirmation, below).
+  const preSnap = await getDocs(query(
     collection(db, 'trainees'),
     where('batchId', '==', batch.batchId),
     where('chestNo', '==', targetChest),
   ));
-  const holder = snap.docs.map((d) => d.data() as any).find((d) => d.name);
+  const holder = preSnap.docs.map((d) => d.data() as any).find((d) => d.name);
   if (holder) {
     return DENY(
       `Chest ${targetChest} already ${holder.name} (Chest #${holder.chestNo ?? '?'}) ke paas assigned hai — ` +
@@ -210,15 +254,55 @@ export async function assignChest(tcx: ToolContext, args: any): Promise<ToolResu
     ]);
   }
 
-  await updateDoc(doc(db, 'trainees', trainee.id), {
-    chestNo: targetChest,
-    updatedAt: serverTimestamp(),
-    updatedBy: c.user.email || c.user.name,
-  });
+  // ATOMIC (H14): the update runs in a runTransaction that re-reads the
+  // trainee doc inside the transaction (tx.get on a DocumentReference —
+  // the only read the web SDK allows in a transaction) and aborts if the
+  // record vanished or its chest changed under us. Occupancy itself is
+  // pre-checked above (query) and re-checked after the write by re-read.
+  //
+  // HONEST LIMIT: the web SDK forbids queries inside a transaction, so
+  // the occupancy check cannot be re-run inside the tx — a concurrent
+  // assign to the SAME target chest in the instant between the pre-check
+  // and this transaction could still slip through. True unique-chest
+  // enforcement needs a server-side check (counter/reservation doc +
+  // rules, or a Cloud Function).
+  try {
+    await runTransaction(db, async (tx) => {
+      const cur = await tx.get(doc(db, 'trainees', trainee.id));
+      if (!cur.exists()) throw new Error('Trainee record ab nahi mila — dobara try karein.');
+      const curChest = String((cur.data() as any)?.chestNo ?? '');
+      if (curChest === targetChest) throw new Error(`${trainee.name} ka chest pehle se #${targetChest} hai.`);
+      if (curChest !== String(trainee.chestNo)) {
+        throw new Error(`${trainee.name} ka chest abhi-abhi badal gaya (#${trainee.chestNo} → #${curChest}) — dobara confirm karein.`);
+      }
+      tx.update(doc(db, 'trainees', trainee.id), {
+        chestNo: targetChest,
+        updatedAt: serverTimestamp(),
+        updatedBy: c.user.email || c.user.name,
+      });
+    });
+  } catch (e: any) {
+    return DENY(e?.message ?? 'Chest assign fail hua (transaction rollback).');
+  }
 
-  // POST-WRITE VERIFY: re-read.
+  // POST-WRITE VERIFY: re-read + confirm no one else holds the chest now
+  // (detects the residual race the transaction cannot close — see above).
   const afterDoc = await getDoc(doc(db, 'trainees', trainee.id));
   const verified = String((afterDoc.data() as any)?.chestNo ?? '') === targetChest;
+  if (verified) {
+    const holders = await getDocs(query(
+      collection(db, 'trainees'),
+      where('batchId', '==', batch.batchId),
+      where('chestNo', '==', targetChest),
+    ));
+    if (holders.size > 1) {
+      return {
+        ok: false,
+        data: { id: trainee.id, name: trainee.name, oldChest: trainee.chestNo, newChest: targetChest, verified, duplicateHolders: holders.size },
+        summary: `⚠️ Chest #${targetChest} ${trainee.name} ko assign hua, par ab ${holders.size} trainees ke paas wahi chest number hai (concurrent assign race) — Clerk screen se ek ka chest turant badlein.`,
+      };
+    }
+  }
   return {
     ok: verified,
     data: { id: trainee.id, name: trainee.name, oldChest: trainee.chestNo, newChest: targetChest, verified },
