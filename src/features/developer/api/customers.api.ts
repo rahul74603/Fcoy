@@ -23,6 +23,40 @@ import {
 } from '../../subscription/types/subscription.types';
 import { SubscriptionPlan } from '../../subscription/types/subscription.types';
 import { CompanyBridge } from '../../subscription/api/companyBridge.api';
+import { callManageSubscription } from '../../subscription/api/subscription.api';
+
+// ─────────────────────────────────────────────
+// H2 — OWNER-CONSOLE ERROR PATH (explicit)
+// ─────────────────────────────────────────────
+// Firestore rules ab `customers` / `companyBridges` /
+// `customerSubscriptions` sirf active developer (`isDeveloper`) ko dete
+// hain. Non-developer CC ko pehle se locked panel dikhta hai, lekin koi
+// bhi direct call yahan aaye to permission-denied ko explicit, samajhne
+// layak error me badlo — raw Firebase error UI me kabhi nahi.
+const isPermissionDenied = (e: unknown): boolean => {
+  const err = e as { code?: string; message?: string };
+  return err?.code === 'permission-denied'
+    || /permission-denied|Missing or insufficient permissions/i.test(err?.message ?? '');
+};
+const toOwnerError = (e: unknown): Error => {
+  if (isPermissionDenied(e)) {
+    return new Error(
+      'Owner console sirf developer/owner (isDeveloper) ke liye hai — is account ko owner-console access nahi hai. '
+      + '(H2: non-developer Company Commanders ka customers/bridges access hata diya gaya hai — ye intended hai.)',
+    );
+  }
+  return e instanceof Error ? e : new Error(String(e));
+};
+/** Har exported API ko permission-denied → explicit owner error me map karo. */
+const withOwnerErrors = <T extends unknown[], R>(
+  fn: (...args: T) => Promise<R>,
+): ((...args: T) => Promise<R>) => async (...args: T): Promise<R> => {
+  try {
+    return await fn(...args);
+  } catch (e) {
+    throw toOwnerError(e);
+  }
+};
 
 // ─────────────────────────────────────────────
 // TYPES
@@ -83,7 +117,7 @@ const nextCustomerId = async (): Promise<string> => {
 // ─────────────────────────────────────────────
 // LIST CUSTOMERS (+ their subscriptions)
 // ─────────────────────────────────────────────
-export const listCustomersWithSub = async (): Promise<CustomerWithSub[]> => {
+export const listCustomersWithSub = withOwnerErrors(async (): Promise<CustomerWithSub[]> => {
   const snap = await getDocs(collection(db, CUSTOMERS_COL));
   const customers: CustomerWithSub[] = [];
   for (const d of snap.docs) {
@@ -92,7 +126,7 @@ export const listCustomersWithSub = async (): Promise<CustomerWithSub[]> => {
     customers.push({ ...c, sub: subSnap.exists() ? (subSnap.data() as UnitSubscription) : null });
   }
   return customers.sort((a, b) => a.customerId.localeCompare(b.customerId));
-};
+});
 
 // ─────────────────────────────────────────────
 // CREATE REMOTE CUSTOMER (billing-only) — 🌐
@@ -111,7 +145,7 @@ export interface RemoteCustomerForm {
   notes: string;
 }
 
-export const createRemoteCustomer = async (
+export const createRemoteCustomer = withOwnerErrors(async (
   form: RemoteCustomerForm,
   byName: string,
 ): Promise<{ customerId: string }> => {
@@ -142,14 +176,14 @@ export const createRemoteCustomer = async (
   });
 
   return { customerId };
-};
+});
 
 // ─────────────────────────────────────────────
 // CREATE CC ACCOUNT (customer)
 // Auth user banta hai + users doc + customers doc
 // + subscription record (NO PLAN) + history entry
 // ─────────────────────────────────────────────
-export const createCcAccount = async (
+export const createCcAccount = withOwnerErrors(async (
   form: CreateCcForm,
   devUser: { uid: string; email: string | null; name: string },
   devPassword: string,
@@ -208,7 +242,7 @@ export const createCcAccount = async (
   await signInWithEmailAndPassword(auth, devEmail, devPassword);
 
   return { customerId };
-};
+});
 
 // ─────────────────────────────────────────────
 // HISTORY (per customer)
@@ -226,13 +260,13 @@ export interface CustHistoryEntry {
   at: string;
 }
 
-export const fetchCustomerHistory = async (customerId: string): Promise<CustHistoryEntry[]> => {
+export const fetchCustomerHistory = withOwnerErrors(async (customerId: string): Promise<CustHistoryEntry[]> => {
   const q = query(collection(db, HISTORY_COL), where('customerId', '==', customerId));
   const snap = await getDocs(q);
   const list: CustHistoryEntry[] = [];
   snap.forEach(d => list.push({ id: d.id, ...(d.data() as Omit<CustHistoryEntry, 'id'>) }));
   return list.sort((a, b) => (b.at || '').localeCompare(a.at || '')).slice(0, 50);
-};
+});
 
 // ─────────────────────────────────────────────
 // ASSIGN / RENEW PLAN to customer
@@ -245,7 +279,7 @@ export interface AssignOptions {
   applyToUnit: boolean;
 }
 
-export const assignPlanToCustomer = async (
+export const assignPlanToCustomer = withOwnerErrors(async (
   customer: CustomerWithSub,
   plan: SubscriptionPlan,
   by: string,
@@ -280,9 +314,19 @@ export const assignPlanToCustomer = async (
   // Customer ka subscription record
   await setDoc(doc(db, CUST_SUB_COL, customer.customerId), sub);
 
-  // 🏠 Is app (unit) pe APPLY
+  // 🏠 Is app (unit) pe APPLY — SERVER-SIDE (C1): client kabhi
+  // subscription/current directly nahi likhta; function plan/amount/dates
+  // validate karke likhta hai. (syncFromMaster startDate se endDate
+  // dobara compute karta hai — master ka endDate kabhi trust nahi hota.)
   if (opts.applyToUnit) {
-    await setDoc(doc(db, 'subscription', 'current'), sub);
+    await callManageSubscription({
+      action: 'syncFromMaster',
+      planId: plan.id,
+      startDate: sub.startDate,
+      paymentMode: opts.paymentMode,
+      paymentRef: opts.paymentRef,
+      remarks: opts.remarks,
+    });
   }
 
   await addDoc(collection(db, HISTORY_COL), {
@@ -295,12 +339,12 @@ export const assignPlanToCustomer = async (
   });
 
   return sub;
-};
+});
 
 // ─────────────────────────────────────────────
 // QUICK EXTEND / CANCEL (customer)
 // ─────────────────────────────────────────────
-export const extendCustomerSub = async (
+export const extendCustomerSub = withOwnerErrors(async (
   customer: CustomerWithSub,
   months: number,
   by: string,
@@ -315,7 +359,12 @@ export const extendCustomerSub = async (
     updatedBy: by,
   };
   await setDoc(doc(db, CUST_SUB_COL, customer.customerId), updated);
-  if (applyToUnit) await setDoc(doc(db, 'subscription', 'current'), updated);
+  // C1: unit-app subscription sirf server function ke through badalta hai.
+  if (applyToUnit) {
+    await callManageSubscription({
+      action: 'extend', months, remarks: `+${months} month(s) — customer ${customer.customerId}`,
+    });
+  }
   await addDoc(collection(db, HISTORY_COL), {
     action: 'EXTENDED', customerId: customer.customerId,
     planId: updated.planId, planName: updated.planName, amount: 0,
@@ -324,9 +373,9 @@ export const extendCustomerSub = async (
     by, at: new Date().toISOString(),
   });
   return updated;
-};
+});
 
-export const cancelCustomerSub = async (
+export const cancelCustomerSub = withOwnerErrors(async (
   customer: CustomerWithSub,
   by: string,
   applyToUnit: boolean,
@@ -340,7 +389,10 @@ export const cancelCustomerSub = async (
     updatedBy: by,
   };
   await setDoc(doc(db, CUST_SUB_COL, customer.customerId), updated);
-  if (applyToUnit) await setDoc(doc(db, 'subscription', 'current'), updated);
+  // C1: unit-app subscription sirf server function ke through badalta hai.
+  if (applyToUnit) {
+    await callManageSubscription({ action: 'cancel', remarks: 'Cancelled by Owner' });
+  }
   await addDoc(collection(db, HISTORY_COL), {
     action: 'CANCELLED', customerId: customer.customerId,
     planId: updated.planId, planName: updated.planName, amount: 0,
@@ -349,17 +401,17 @@ export const cancelCustomerSub = async (
     by, at: new Date().toISOString(),
   });
   return updated;
-};
+});
 
 // ─────────────────────────────────────────────
 // TOGGLE CUSTOMER STATUS (suspend/activate)
 // ─────────────────────────────────────────────
-export const setCustomerStatus = async (
+export const setCustomerStatus = withOwnerErrors(async (
   customer: Customer,
   status: 'active' | 'suspended',
 ): Promise<void> => {
   await setDoc(doc(db, CUSTOMERS_COL, customer.id), { status }, { merge: true });
-};
+});
 
 // ═════════════════════════════════════════════════════════════
 // ⚡ FIRST COMPANY QUICK SETUP (Owner ne order kiya)
@@ -380,7 +432,7 @@ export interface CcUserLite {
 }
 
 /** users collection se saare CC logins (developer chhoda ke) — quick setup dropdown ke liye */
-export const listCcUsers = async (): Promise<CcUserLite[]> => {
+export const listCcUsers = withOwnerErrors(async (): Promise<CcUserLite[]> => {
   const snap = await getDocs(collection(db, 'users'));
   const out: CcUserLite[] = [];
   snap.forEach(d => {
@@ -396,7 +448,7 @@ export const listCcUsers = async (): Promise<CcUserLite[]> => {
     });
   });
   return out.sort((a, b) => a.name.localeCompare(b.name));
-};
+});
 
 export interface QuickSetupInput {
   ccUid: string;
@@ -406,7 +458,7 @@ export interface QuickSetupInput {
   phone?: string;
 }
 
-export const setupFirstCompany = async (
+export const setupFirstCompany = withOwnerErrors(async (
   input: QuickSetupInput,
   plan: SubscriptionPlan,
   by: string,
@@ -492,7 +544,7 @@ export const setupFirstCompany = async (
   });
 
   return { customerId, sub };
-};
+});
 
 // ─────────────────────────────────────────────
 // 🧪 MASTER = TESTING COMPANY (naya model)
@@ -501,7 +553,7 @@ export const setupFirstCompany = async (
 // Ye function: unitConfig rename + saare "THIS UNIT" flags hatata hai.
 // Idempotent: jitni baar chalao, safe.
 // ─────────────────────────────────────────────
-export const makeMasterTestingCompany = async (): Promise<string> => {
+export const makeMasterTestingCompany = withOwnerErrors(async (): Promise<string> => {
   // 1. Letterhead -> TESTING COMPANY
   await setDoc(doc(db, 'unitConfig', 'main'), {
     parentUnit: 'INTERNAL (Owner Use Only)',
@@ -523,5 +575,5 @@ export const makeMasterTestingCompany = async (): Promise<string> => {
   return `MASTER app ab MASTER COY ban gayi! Letterhead rename ho gaya + ${custSnap.size} "THIS UNIT" flag(s) remove. ` +
     `A Coy ab bilkul NORMAL company hai - jab uska sale aaye to apni alag app banegi (deploy kit se). ` +
     `Ek baar LOGOUT/LOGIN + hard refresh (Ctrl+Shift+R) kar lo - har jagah TESTING dikhega.`;
-};
+});
 
