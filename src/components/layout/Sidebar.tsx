@@ -15,6 +15,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { useBatch } from '../../contexts/BatchContext';
 import { SUBSCRIPTION_ENABLED } from '../../features/subscription/subscription.config';
+import { hasRoleAccess, isCompanyCommander, normalizeRole, ROLE_CLERK, ROLE_QUARTER_MASTER, ROLE_SENIOR_OFFICER, ROLE_USTAD, CLERK_ROLES, QM_ROLES, USTAD_ROLES } from '../../config/permissions';
 
 export const Sidebar = () => {
   const navigate = useNavigate();
@@ -43,19 +44,16 @@ export const Sidebar = () => {
     clerkStaff: true,
     clerkStaffOps: true,
     clerkStaffAdv: false,
+    clerkRegisters: false,
   });
 
   const toggleMenu = (key: string) => {
     setOpenMenus(prev => ({ ...prev, [key]: !prev[key] }));
   };
 
-  // CC has access to everything
-  // Others need to be in allowed roles
-  const hasAccess = (allowedRoles: string[]) => {
-    if (!user) return false;
-    if (user.role === 'Company Commander') return true;
-    return allowedRoles.includes(user.role);
-  };
+  // M12: role gating now delegates to config/permissions.ts (CC bypass
+  // + canonical role normalisation live there, not here).
+  const hasAccess = (allowedRoles: readonly string[]) => hasRoleAccess(user?.role, allowedRoles);
 
   // ═══════════════════════════════════════════
   // SUB COMPONENTS
@@ -71,30 +69,36 @@ export const Sidebar = () => {
   }) => {
     const active = location.pathname === path;
     return (
-      <div
+      <button
+        type="button"
         onClick={() => navigate(path)}
-        className={`flex items-center justify-between px-4 py-2.5 mx-2 cursor-pointer transition-colors text-sm rounded-sm ${
+        aria-current={active ? 'page' : undefined}
+        aria-label={title}
+        className={`flex w-[calc(100%-1rem)] items-center justify-between px-4 py-2.5 mx-2 cursor-pointer transition-colors text-sm rounded-sm focus:outline-none focus:ring-2 focus:ring-amber-400 ${
           active
             ? 'bg-military-700 text-white font-semibold'
             : 'text-slate-300 hover:bg-military-800 hover:text-white'
         }`}
       >
-        <div className="flex items-center space-x-3">
+        <span className="flex items-center space-x-3">
           <Icon size={18} />
           <span>{title}</span>
-        </div>
+        </span>
         {badge && badge}
-      </div>
+      </button>
     );
   };
 
   const AINavItem = () => {
     const active = location.pathname === '/ai-agent';
     return (
-      <div
+      <button
+        type="button"
         onClick={() => navigate('/ai-agent')}
+        aria-current={active ? 'page' : undefined}
+        aria-label="AI Agent"
         className={`
-          flex items-center justify-between px-4 py-2.5 mx-2
+          flex w-[calc(100%-1rem)] items-center justify-between px-4 py-2.5 mx-2
           cursor-pointer transition-all duration-200 text-sm rounded-sm
           border
           ${active
@@ -103,18 +107,18 @@ export const Sidebar = () => {
           }
         `}
       >
-        <div className="flex items-center space-x-3">
-          <div className="relative">
+        <span className="flex items-center space-x-3">
+          <span className="relative">
             <Bot size={18} className={active ? 'text-purple-300' : 'text-slate-300'} />
             <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
-          </div>
+          </span>
           <span>AI Agent</span>
-        </div>
+        </span>
         <span className="text-[8px] font-black bg-gradient-to-r from-purple-500 to-pink-500 text-white px-1.5 py-0.5 rounded-full flex items-center gap-0.5 whitespace-nowrap animate-pulse">
           <Sparkles size={7} />
           NEW
         </span>
-      </div>
+      </button>
     );
   };
 
@@ -130,19 +134,22 @@ export const Sidebar = () => {
     const isOpen = openMenus[menuKey];
     return (
       <div className="mb-1">
-        <div
+        <button
+          type="button"
           onClick={() => toggleMenu(menuKey)}
-          className="flex items-center justify-between px-4 py-2.5 mx-2 cursor-pointer transition-colors text-sm rounded-sm text-slate-300 hover:bg-military-800 hover:text-white"
+          aria-expanded={isOpen}
+          aria-label={title}
+          className="flex w-[calc(100%-1rem)] items-center justify-between px-4 py-2.5 mx-2 cursor-pointer transition-colors text-sm rounded-sm text-slate-300 hover:bg-military-800 hover:text-white focus:outline-none focus:ring-2 focus:ring-amber-400"
         >
-          <div className="flex items-center space-x-3">
+          <span className="flex items-center space-x-3">
             <Icon size={18} />
             <span>{title}</span>
-          </div>
-          <div className="flex items-center gap-1.5">
+          </span>
+          <span className="flex items-center gap-1.5">
             {badge && badge}
             {isOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-          </div>
-        </div>
+          </span>
+        </button>
         {isOpen && (
           <div className="ml-9 pr-4 py-1 space-y-1 border-l border-military-600 pl-2 mt-1">
             {children}
@@ -162,24 +169,27 @@ export const Sidebar = () => {
   }) => {
     const active = location.pathname === path;
     return (
-      <div
+      <button
+        type="button"
         onClick={() => navigate(path)}
-        className={`flex items-center justify-between py-1.5 px-3 text-[13px] cursor-pointer rounded-sm ${
+        aria-current={active ? 'page' : undefined}
+        aria-label={title}
+        className={`flex w-full items-center justify-between py-1.5 px-3 text-[13px] cursor-pointer rounded-sm focus:outline-none focus:ring-2 focus:ring-amber-400 ${
           active
             ? 'text-white font-bold bg-military-800'
             : 'text-slate-400 hover:text-white hover:bg-military-800'
         }`}
       >
-        <div className="flex items-center gap-2">
+        <span className="flex items-center gap-2">
           {dot && <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${dot}`} />}
           <span>{title}</span>
-        </div>
+        </span>
         {badge && (
           <span className="text-[9px] font-black bg-red-500 text-white px-1.5 py-0.5 rounded-full">
             {badge}
           </span>
         )}
-      </div>
+      </button>
     );
   };
 
@@ -337,7 +347,7 @@ export const Sidebar = () => {
             {/* ═══════════════════════════════════════════════
                 ⭐ COMPANY COMMANDER — FIRST
             ═══════════════════════════════════════════════ */}
-            {hasAccess([]) && user?.role === 'Company Commander' && (
+            {hasAccess([]) && isCompanyCommander(user?.role) && (
               <>
                 <RoleSectionHeader
                   icon="⭐"
@@ -363,7 +373,7 @@ export const Sidebar = () => {
             {/* ═══════════════════════════════════════════════
                 📦 QUARTER MASTER — SECOND
             ═══════════════════════════════════════════════ */}
-            {hasAccess(['Quarter Master']) && (
+            {hasAccess(QM_ROLES) && (
               <>
                 <RoleSectionHeader
                   icon="📦"
@@ -409,17 +419,17 @@ export const Sidebar = () => {
             {/* ═══════════════════════════════════════════════
                 🎖️ USTAD / INSTRUCTOR — THIRD
             ═══════════════════════════════════════════════ */}
-            {hasAccess(['Ustad']) && (
+            {hasAccess(USTAD_ROLES) && (
               <>
                 <RoleSectionHeader
                   icon="🎖️"
                   title="Ustad / Instructor"
-                  subtitle={user?.role === 'Ustad' ? 'Your Duties & Schedule' : 'Instructor Management'}
+                  subtitle={normalizeRole(user?.role) === ROLE_USTAD ? 'Your Duties & Schedule' : 'Instructor Management'}
                   color="border-blue-500"
                   bgColor="bg-blue-900/30"
                 />
-                {user?.role === 'Ustad' && <NavItem title="My Dashboard" icon={Target} path="/ustad" />}
-                {user?.role === 'Ustad' && <NavItem title="Assigned Corrective Actions" icon={ClipboardCheck} path="/so-inspections" />}
+                {normalizeRole(user?.role) === ROLE_USTAD && <NavItem title="My Dashboard" icon={Target} path="/ustad" />}
+                {normalizeRole(user?.role) === ROLE_USTAD && <NavItem title="Assigned Corrective Actions" icon={ClipboardCheck} path="/so-inspections" />}
                 <NavGroup
                   title="Instructor Profiles"
                   icon={UserCog}
@@ -429,7 +439,7 @@ export const Sidebar = () => {
                   <SubItem title="Staff List" path="/staff" dot="bg-blue-400" />
                   {/* Subject Master / Assignment are CC+Clerk administration —
                       hidden from Ustad so no menu leads to an Access-Denied wall. */}
-                  {user?.role !== 'Ustad' && (
+                  {normalizeRole(user?.role) !== ROLE_USTAD && (
                     <>
                       <SubItem title="Subject Master" path="/subjects" dot="bg-purple-400" />
                       <SubItem title="Subject Assignment" path="/subject-assignment" dot="bg-indigo-400" />
@@ -445,14 +455,14 @@ export const Sidebar = () => {
                   <SubItem title="Training Schedule" path="/training-schedule" dot="bg-blue-400" />
                   {/* Attendance / Duty / Deputation are CC+Clerk administration.
                       Ustad sees staff + schedule + own leave only. */}
-                  {user?.role !== 'Ustad' && (
+                  {normalizeRole(user?.role) !== ROLE_USTAD && (
                     <>
                       <SubItem title="Mark Attendance" path="/staff-attendance" dot="bg-green-400" />
                       <SubItem title="Duty Management" path="/duty-management" dot="bg-amber-400" />
                       <SubItem title="Deputation Register" path="/deputation" dot="bg-purple-500" />
                     </>
                   )}
-                  <SubItem title="Leave Management" path="/staff-leave" dot="bg-yellow-400" />
+                  <SubItem title="Staff Leave (Staff/Ustad)" path="/staff-leave" dot="bg-yellow-400" />
                 </NavGroup>
                 <div className="mx-4 my-2 h-px bg-military-800" />
               </>
@@ -461,7 +471,7 @@ export const Sidebar = () => {
             {/* ═══════════════════════════════════════════════
                 📋 CLERK / TRAINING RECORDS — FOURTH
             ═══════════════════════════════════════════════ */}
-            {hasAccess(['Clerk']) && (
+            {hasAccess(CLERK_ROLES) && (
               <>
                 <RoleSectionHeader
                   icon="📋"
@@ -472,10 +482,10 @@ export const Sidebar = () => {
                 />
                 <NavItem title="Clerk Dashboard" icon={Activity} path="/clerk" />
                 <NavItem title="Clerk Reports" icon={BarChart3} path="/reports" />
-                {user?.role !== 'Company Commander' && (
+                {!isCompanyCommander(user?.role) && (
                   <NavItem title="Assigned Corrective Actions" icon={ClipboardCheck} path="/so-inspections" />
                 )}
-                {user?.role !== 'Company Commander' && (
+                {!isCompanyCommander(user?.role) && (
                   <NavGroup
                     title="Batch View"
                     icon={Layers}
@@ -491,6 +501,7 @@ export const Sidebar = () => {
                   menuKey="clerkTrainee"
                 >
                   <SubItem title="Trainee Details / Profile" path="/profile" dot="bg-blue-400" />
+                  <SubItem title="Trainee Leave (Trainees)" path="/leave-management" dot="bg-amber-400" />
                   <SubItem title="Document Cell" path="/documents" dot="bg-purple-400" />
                   <SubItem title="MI Room & Medical" path="/medical-register" dot="bg-red-400" />
                   <SubItem title="Relegation / RelID" path="/relegation" dot="bg-amber-400" />
@@ -504,6 +515,20 @@ export const Sidebar = () => {
                 >
                   <SubItem title="Weekly Program" path="/weekly-program" dot="bg-green-400" />
                   <SubItem title="Ustad Schedule / Duty" path="/training-schedule" dot="bg-blue-400" />
+                </NavGroup>
+                <NavGroup
+                  title="Registers & Records"
+                  icon={ClipboardList}
+                  menuKey="clerkRegisters"
+                >
+                  <SubItem title="Discipline Register" path="/discipline-register" dot="bg-red-400" />
+                  <SubItem title="Movement Register" path="/movement-register" dot="bg-blue-400" />
+                  <SubItem title="Period Attendance" path="/period-attendance" dot="bg-green-400" />
+                  <SubItem title="Syllabus Tracking" path="/syllabus-tracking" dot="bg-purple-400" />
+                  <SubItem title="Final Board" path="/final-board" dot="bg-amber-400" />
+                  <SubItem title="Clearance" path="/clearance" dot="bg-slate-400" />
+                  <SubItem title="Joining Workflow" path="/joining-workflow" dot="bg-cyan-400" />
+                  <SubItem title="Training Sessions" path="/training-sessions" dot="bg-indigo-400" />
                 </NavGroup>
                 <NavGroup
                   title="Training Records"
@@ -522,7 +547,7 @@ export const Sidebar = () => {
             {/* ═══════════════════════════════════════════════
                 🛡️ SENIOR OFFICER / INSPECTOR — SO works it; CC oversees
             ═══════════════════════════════════════════════ */}
-            {user?.role === 'Senior Officer / Inspector' && (
+            {normalizeRole(user?.role) === ROLE_SENIOR_OFFICER && (
               <>
                 <RoleSectionHeader
                   icon="🛡️"
@@ -537,14 +562,14 @@ export const Sidebar = () => {
               </>
             )}
             {/* CC oversight entry inside Commander section */}
-            {user?.role === 'Company Commander' && (
+            {isCompanyCommander(user?.role) && (
               <NavItem title="🛡️ SO Inspections Oversight" icon={ClipboardCheck} path="/so-inspections" />
             )}
 
             {/* ═══════════════════════════════════════════════
                 🛡️ REPORTS & SETTINGS — CC ONLY, LAST
             ═══════════════════════════════════════════════ */}
-            {user?.role === 'Company Commander' && (
+            {isCompanyCommander(user?.role) && (
               <>
                 <RoleSectionHeader
                   icon="🛡️"
@@ -559,6 +584,8 @@ export const Sidebar = () => {
                   menuKey="ccSystem"
                 >
                   <SubItem title="Reports Center" path="/reports" dot="bg-blue-400" />
+                  <SubItem title="Audit Log" path="/audit-log" dot="bg-red-400" />
+                  <SubItem title="Mismatch Dashboard" path="/mismatch-dashboard" dot="bg-amber-400" />
                   <SubItem title="Settings" path="/settings" dot="bg-slate-400" />
                   <SubItem title="User Management" path="/users" dot="bg-purple-400" />
                 </NavGroup>
