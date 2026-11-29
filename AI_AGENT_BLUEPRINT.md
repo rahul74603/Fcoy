@@ -22,6 +22,12 @@ Sirf 4-5 collections ka static schema pata tha
 
 41 collections me se baaki 36 ka AI ko pata hi nahi tha
 
+> Corrected 2026-11-29: the registry now covers **46** collections
+> (`src/features/aiAgent/knowledge/collectionRegistry.ts`, verified by
+> counting entries), so this line should read "46 collections me se baaki
+> 41". The "8 tools" / "112 tests" / "429 retry-after parsed" claims below
+> are also corrected in place.
+
 Har naye sawaal ke liye developer ko naya if-else likhna padta tha
 
 ---
@@ -50,10 +56,10 @@ Ab AI khud decide karta hai. Koi hardcoded list nahi.
 ```
 src/features/aiAgent/
 ├── knowledge/
-│   └── collectionRegistry.ts   🗺️ Poore DB ka map (41 collections)
+│   └── collectionRegistry.ts   🗺️ Poore DB ka map (46 collections — corrected 2026-11-29, was "41")
 ├── engine/
 │   ├── queryEngine.ts          🔍 Universal query/filter/group/join
-│   ├── tools.ts                🔧 AI ke 8 tools
+│   ├── tools.ts                🔧 AI ke 30 tools (corrected 2026-11-29, was "8" — `TOOL_SCHEMAS` in `tools.ts` has 30 function tools, verified by counting)
 │   └── agentLoop.ts            🧠 Think → Act → Observe loop
 ├── components/
 │   └── AIAgentScreen.tsx       💬 Chat UI
@@ -77,7 +83,7 @@ src/features/aiAgent/
 | `sample_values` | Field me asal me kya likha hai (spelling discovery) |
 | `system_overview` | Active batch, total counts ka snapshot |
 
-**Write (sirf Company Commander + Clerk):**
+**Write (role-gated per tool — NOT "sirf Company Commander + Clerk", corrected 2026-11-29):** trainee create/assign-chest = CC/Clerk, expense record = CC/QM, inspection/finding create = CC/SO, corrective-action submit = responsible staff (Clerk/QM/Ustad). Each write tool enforces its own role check in `businessTools.ts` / `tools.ts`.
 
 | Tool | Kaam |
 |---|---|
@@ -276,6 +282,10 @@ Agent loop: 27 tests (multi-step, parallel, iteration cap, history, failures)
 
 **Total: 112 tests**
 
+> Corrected 2026-11-29: there are NO test files under `src/features/aiAgent/`
+> (zero `*.test.*` found) — the 26/35/24/27-test breakdown above is
+> unverified and stale. Do not quote 112 tests as fact.
+
 ---
 
 ## Environment
@@ -333,7 +343,7 @@ limit nahi — "sirf 4 sawaal" wali purani problem wapas nahi aayegi.
 
 **2. Focused Schema — 1,270 → ~400 token**
 
-Pehle har call me saari 41 collections ka schema jaata tha.
+Pehle har call me saari 46 collections ka schema jaata tha. (Corrected 2026-11-29, was "41".)
 
 Ab: sawaal se jude **top 6** collections ke poore fields, baaki sirf naam.
 AI ko kisi aur ka detail chahiye to `describe_schema` khud call kar leta hai.
@@ -359,9 +369,17 @@ Tool descriptions chhoti ki gayi. Detailed guidance system prompt me hai
 
 ### 429 Handling
 
-Groq ka `retry-after` header aur `"try again in 9m38s"` message parse hota hai
+> Corrected 2026-11-29: the claims below are wrong. `RateLimitError` is
+> defined in `agentLoop.ts` but is **never thrown** anywhere in `src/`. No
+> `retry-after` header is parsed and no `"try again in Xs"` message is
+> parsed. What the code actually does (`friendlyError` in `agentLoop.ts`):
+> it matches 429s with a message regex (`/rate.?limit|429|too many/i`) and
+> shows a friendly message with a **fixed ~30 second** wait — the wait is
+> not taken from the server response.
 
-Saari keys busy → chhota wait (max 12s) → ek aur round
+Groq ka `retry-after` header aur `"try again in 9m38s"` message parse hota hai — **STALE, see correction above.**
+
+Saari keys busy → chhota wait (max 12s) → ek aur round — **STALE, see correction above.**
 
 Phir bhi fail → **friendly message**: kitni der rukna hai + permanent fix
 
@@ -385,7 +403,7 @@ Raw JSON dump ke bajaye saaf hidayat:
 
 | Situation | Message |
 |---|---|
-| 429 | "Quota bhar gaya, ~Xs ruko" + permanent fix |
+| 429 | "Quota bhar gaya, ~30s ruko" (fixed 30s, not parsed from server — corrected 2026-11-29) + permanent fix |
 | 404 model | Exact `.env` line + restart reminder |
 | 401 | "Key galat hai" + kahan check karein |
 | Network | "Internet check karein" |
