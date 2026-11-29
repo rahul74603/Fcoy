@@ -10,7 +10,7 @@
 // multi-step sawaal bhi sahi jawab dete hain.
 // ═══════════════════════════════════════════════════════════
 
-import { AI_CONFIG } from '../config/ai.config';
+import { AI_CONFIG, probeCloudAI } from '../config/ai.config';
 import { TOOL_SCHEMAS, executeTool, type ToolContext } from './tools';
 import { buildFocusedDigest } from '../knowledge/collectionRegistry';
 import { clearQueryCache } from './queryEngine';
@@ -51,7 +51,7 @@ export interface PendingConfirmation {
 // ─────────────────────────────────────────────
 // SYSTEM PROMPT
 // ─────────────────────────────────────────────
-function buildSystemPrompt(ctx: ToolContext, userMessage: string): string {
+function buildSystemPrompt(ctx: ToolContext, userMessage: string, pendingAction?: string): string {
   const a = ctx.agentCtx;
   const batchLine = a
     ? `SELECTED BATCH: ${a.selectedBatch ? `${a.selectedBatch.batchNumber ?? a.selectedBatch.id} (${a.selectedBatch.batchName ?? ''})` : 'NONE'} | BATCH MODE: ${a.batchMode}` +
@@ -90,6 +90,17 @@ MODE: ${ctx.allowWrites ? 'READ+WRITE' : 'READ-ONLY (add/update mat karo)'}
   • Inventory RETURN/waapsi ka koi system nahi hai — user bole to saaf bolo "abhi supported nahi", fake entry mat banao.
   • Leave approve/reject SIRF Company Commander karta hai — kisi aur role se likhne ki koshish mat karo.
   • Attendance MARK karne ka AI tool nahi hai (sirf reads) — mark karna ho to user ko Attendance screen pe bhejo.
+${ctx.confirmToken ? `
+⚠️ PENDING CONFIRMATION — USER NE "HAAN CONFIRM" BOLA HAI (C5):
+  • Pending action: ${pendingAction ?? '(pichhle turn wala write)'}
+  • Confirmation token: "${ctx.confirmToken}"
+  • Is turn me jab bhi us pending write ka tool chalao, arguments me
+    confirmToken: "${ctx.confirmToken}" EXACTLY aise hi bhejo — khud koi
+    token mat banao, token guess mat karo. Token ke bina tool write ko
+    rok dega aur confirm loop phir se shuru ho jayega.
+  • Sirf is pending action ke liye token use karo — kisi naye/dusre write
+    ke liye nahi.
+` : ''}
 
 ${buildFocusedDigest(userMessage)}
 
@@ -197,7 +208,7 @@ export async function runAgent(
   userMessage: string,
   ctx: ToolContext,
   history: { role: 'user' | 'assistant'; content: string }[] = [],
-  opts: { confirmationToken?: string; provider?: 'groq' | 'gemini' } = {},
+  opts: { confirmationToken?: string; pendingAction?: string; provider?: 'groq' | 'gemini' } = {},
 ): Promise<AgentAnswer> {
   const started = Date.now();
   let groqError: any = null;
@@ -207,7 +218,32 @@ export async function runAgent(
   // If the user is confirming a write, inject the token into tool context.
   const toolCtx: ToolContext = { ...ctx, confirmToken: opts.confirmationToken };
 
-  const systemPrompt = buildSystemPrompt(toolCtx, userMessage);
+  const systemPrompt = buildSystemPrompt(toolCtx, userMessage, opts.pendingAction);
+
+  // C8 FAIL FAST: cloud AI known-unavailable (probed, cached 5 min) ho to
+  // Groq + Gemini attempts burn karne se pehle seedha local-engine
+  // message do. Pehle fastPath already try ho chuka hota hai (screen),
+  // isliye yahan sirf saaf message + local fallback ki taraf ishara.
+  const probe = await probeCloudAI();
+  if (!probe.available) {
+    const why =
+      probe.reason === 'not-authorized'
+        ? 'Cloud AI sirf Company Commander use kar sakta hai (server policy) — is account se nahi.'
+        : probe.reason === 'not-configured'
+          ? 'Backend AI functions deploy hain par unme AI key configure nahi hai (Secret Manager check karein).'
+          : probe.reason === 'disabled'
+            ? 'Cloud AI is setup me disabled hai.'
+            : 'Backend AI functions abhi reachable nahi hain (deploy/status check karein).';
+    return {
+      reply:
+        `❌ **Cloud AI abhi available nahi hai**\n\n${why}\n\n` +
+        `Local ERP commands (seedhe database sawaal — counts, lists, stock, schedule) ` +
+        `bina cloud AI ke chalti hain; natural-language AI ke liye backend AI functions ` +
+        `deploy karna hoga (secrets server-side).`,
+      steps, provider: 'none', model: '-', iterations: 0,
+      elapsedMs: Date.now() - started, error: `cloud-ai-unavailable:${probe.reason}`,
+    };
+  }
 
   // Whether a cloud LLM is reachable at all (backend callable OR dev keys).
   const cloudAvailable = AI_CONFIG.enableGroq || AI_CONFIG.enableGemini;
@@ -253,7 +289,7 @@ export async function runAgent(
           try { args = JSON.parse(c.function.arguments || '{}'); } catch { /* ignore */ }
           const r = await executeTool(c.function.name, args, toolCtx);
           steps.push({ tool: c.function.name, args, summary: r.summary, ok: r.ok });
-          return { c, r };
+          return { c, r, args };
         }));
 
         // If any tool requested confirmation, surface that and STOP (no write).
@@ -263,7 +299,8 @@ export async function runAgent(
           return {
             reply:
               `⚠️ **Confirm karein — ye action data badlega:**\n\n` +
-              `🔧 ${r.data.action}\n` +
+              `🔧 Pending action: ${r.data.action}\n` +
+              `🔑 Confirmation token: ${r.data.confirmToken}\n\n` +
               '```\n' + JSON.stringify(r.data.preview, null, 2) + '\n```\n\n' +
               `Sahi hai to **"haan confirm"** likhein — tabhi action hoga.`,
             steps, provider: 'groq', model: AI_CONFIG.groqModel,
@@ -273,6 +310,60 @@ export async function runAgent(
               preview: r.data.preview, summary: r.summary,
             },
           };
+        }
+
+        // C5: confirming turn par model ne token echo NAHI kiya (tool ne
+        // phir confirmation maanga) — user ne "haan" usi pending action
+        // ke liye bola tha, isliye token ek baar yahan inject karke tool
+        // dobara chalao. Sirf tab jab action wahi pending action hai
+        // (koi naya/dusra write is token se confirm NAHI hota).
+        if (confirmReq && opts.confirmationToken) {
+          const pendingAction = opts.pendingAction;
+          if (!pendingAction || confirmReq.r.data.action === pendingAction) {
+            const retry = await executeTool(
+              confirmReq.c.function.name,
+              { ...confirmReq.args, confirmToken: opts.confirmationToken },
+              toolCtx,
+            );
+            steps.push({ tool: confirmReq.c.function.name, args: { ...confirmReq.args, confirmToken: opts.confirmationToken }, summary: retry.summary, ok: retry.ok });
+            if (retry.data?.needsConfirmation) {
+              // Token ke saath bhi gate nahi khula — user ko dobara dikhao.
+              return {
+                reply:
+                  `⚠️ **Confirm karein — ye action data badlega:**\n\n` +
+                  `🔧 Pending action: ${retry.data.action}\n` +
+                  `🔑 Confirmation token: ${retry.data.confirmToken}\n\n` +
+                  '```\n' + JSON.stringify(retry.data.preview, null, 2) + '\n```\n\n' +
+                  `Sahi hai to **"haan confirm"** likhein — tabhi action hoga.`,
+                steps, provider: 'groq', model: AI_CONFIG.groqModel,
+                iterations: i + 1, elapsedMs: Date.now() - started,
+                pendingConfirmation: {
+                  token: retry.data.confirmToken, action: retry.data.action,
+                  preview: retry.data.preview, summary: retry.summary,
+                },
+              };
+            }
+            // Retry ka result use karo (confirmReq ki jagah).
+            confirmReq.r = retry;
+          } else {
+            // Model ne kisi DUSRE write ke liye confirmation maanga —
+            // uska token user ne approve nahi kiya. Naya pending dikhao.
+            const { r } = confirmReq;
+            return {
+              reply:
+                `⚠️ **Confirm karein — ye action data badlega:**\n\n` +
+                `🔧 Pending action: ${r.data.action}\n` +
+                `🔑 Confirmation token: ${r.data.confirmToken}\n\n` +
+                '```\n' + JSON.stringify(r.data.preview, null, 2) + '\n```\n\n' +
+                `Sahi hai to **"haan confirm"** likhein — tabhi action hoga.`,
+              steps, provider: 'groq', model: AI_CONFIG.groqModel,
+              iterations: i + 1, elapsedMs: Date.now() - started,
+              pendingConfirmation: {
+                token: r.data.confirmToken, action: r.data.action,
+                preview: r.data.preview, summary: r.summary,
+              },
+            };
+          }
         }
 
         for (const { c, r } of results) {
@@ -332,10 +423,11 @@ export async function runAgent(
 
         const responseParts: any[] = [];
         let confirmReq: any = null;
+        let confirmFc: any = null;
         for (const fc of fnCalls) {
           const r = await executeTool(fc.name, fc.args ?? {}, toolCtx);
           steps.push({ tool: fc.name, args: fc.args, summary: r.summary, ok: r.ok });
-          if (r.data?.needsConfirmation && !opts.confirmationToken) confirmReq = r;
+          if (r.data?.needsConfirmation) { confirmReq = r; confirmFc = fc; }
           responseParts.push({
             functionResponse: {
               name: fc.name,
@@ -343,12 +435,13 @@ export async function runAgent(
             },
           });
         }
-        if (confirmReq) {
+        if (confirmReq && !opts.confirmationToken) {
           const r = confirmReq;
           return {
             reply:
               `⚠️ **Confirm karein — ye action data badlega:**\n\n` +
-              `🔧 ${r.data.action}\n` +
+              `🔧 Pending action: ${r.data.action}\n` +
+              `🔑 Confirmation token: ${r.data.confirmToken}\n\n` +
               '```\n' + JSON.stringify(r.data.preview, null, 2) + '\n```\n\n' +
               `Sahi hai to **"haan confirm"** likhein.`,
             steps, provider: 'gemini', model: AI_CONFIG.geminiModel,
@@ -359,7 +452,65 @@ export async function runAgent(
             },
           };
         }
-        contents.push({ role: 'user', parts: responseParts });
+        // C5: confirming turn — same guarded one-time token injection as
+        // the Groq path (see above): only for the SAME pending action.
+        if (confirmReq && opts.confirmationToken) {
+          const pendingAction = opts.pendingAction;
+          if (!pendingAction || confirmReq.data.action === pendingAction) {
+            const retry = await executeTool(
+              confirmFc.name,
+              { ...(confirmFc.args ?? {}), confirmToken: opts.confirmationToken },
+              toolCtx,
+            );
+            steps.push({ tool: confirmFc.name, args: { ...(confirmFc.args ?? {}), confirmToken: opts.confirmationToken }, summary: retry.summary, ok: retry.ok });
+            if (retry.data?.needsConfirmation) {
+              const r = retry;
+              return {
+                reply:
+                  `⚠️ **Confirm karein — ye action data badlega:**\n\n` +
+                  `🔧 Pending action: ${r.data.action}\n` +
+                  `🔑 Confirmation token: ${r.data.confirmToken}\n\n` +
+                  '```\n' + JSON.stringify(r.data.preview, null, 2) + '\n```\n\n' +
+                  `Sahi hai to **"haan confirm"** likhein.`,
+                steps, provider: 'gemini', model: AI_CONFIG.geminiModel,
+                iterations: i + 1, elapsedMs: Date.now() - started,
+                pendingConfirmation: {
+                  token: r.data.confirmToken, action: r.data.action,
+                  preview: r.data.preview, summary: r.summary,
+                },
+              };
+            }
+            // Retry result se response part replace karo.
+            const idx = responseParts.findIndex((p: any) => p.functionResponse?.name === confirmFc.name);
+            if (idx >= 0) {
+              responseParts[idx] = {
+                functionResponse: {
+                  name: confirmFc.name,
+                  response: { ok: retry.ok, summary: retry.summary, data: retry.data },
+                },
+              };
+            }
+          } else {
+            const r = confirmReq;
+            return {
+              reply:
+                `⚠️ **Confirm karein — ye action data badlega:**\n\n` +
+                `🔧 Pending action: ${r.data.action}\n` +
+                `🔑 Confirmation token: ${r.data.confirmToken}\n\n` +
+                '```\n' + JSON.stringify(r.data.preview, null, 2) + '\n```\n\n' +
+                `Sahi hai to **"haan confirm"** likhein.`,
+              steps, provider: 'gemini', model: AI_CONFIG.geminiModel,
+              iterations: i + 1, elapsedMs: Date.now() - started,
+              pendingConfirmation: {
+                token: r.data.confirmToken, action: r.data.action,
+                preview: r.data.preview, summary: r.summary,
+              },
+            };
+          }
+        }
+        // H7: tool results go back with role 'function' — Gemini expects
+        // functionResponse parts under role 'function', NOT 'user'.
+        contents.push({ role: 'function', parts: responseParts });
       }
 
       return {
