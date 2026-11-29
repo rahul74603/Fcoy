@@ -4,7 +4,6 @@
 // User ka message bhejti hai aur JSON action wapas leti hai
 // ═══════════════════════════════════════════════════
 
-import { getSchemaForAI } from "../schemas/collections.schema";
 import { db } from "../../../config/firebase";
 import { collection, query, where, getDocs } from "firebase/firestore";
 import { AI_CONFIG } from "../config/ai.config";
@@ -161,68 +160,6 @@ async function geminiFetchWithBrowserKey(body: any): Promise<any> {
   }
 
   throw new Error("Sab API keys ki limit khatam! Thodi der baad try karo. 🕐");
-}
-
-// ═══════════════════════════════════════════════════
-// MAIN AI FUNCTION — user ka message lo, action wapas do
-// ═══════════════════════════════════════════════════
-export async function askAI(userMessage: string): Promise<AIResponse> {
-  const schemaInfo = getSchemaForAI();
-
-  const prompt = `
-Tu ek Training Center Management AI hai.
-Tu sirf JSON return karega, kuch aur nahi.
-
-${schemaInfo}
-
-=== TU YE ACTIONS LE SAKTA HAI ===
-
-1. Trainee add karna:
-{"action": "add_trainee", "names": ["Rahul", "Ravi"]}
-
-2. Trainee update karna:
-{"action": "update_trainee", "chestNo": "5", "updates": {"age": "25", "bloodGroup": "B+"}}
-
-3. Leave lagana:
-{"action": "apply_leave", "chestNo": "30", "reason": "hospital", "leaveType": "medical"}
-
-4. List dekhna:
-{"action": "get_list"}
-
-5. Kisi bhi collection mein data add karna:
-{"action": "add_document", "collectionName": "weeklyPrograms", "data": {"weekNumber": 1, "subject": "PT"}}
-
-6. Agar kuch samajh na aaye:
-{"action": "unknown", "reply": "Samajh nahi aaya, please dobara likhein"}
-
-=== USER NE LIKHA ===
-"${userMessage}"
-
-=== RULES ===
-- Sirf JSON return karo
-- Hindi aur English dono samjho
-- Chest number hamesha string mein rakho jaise "5" na ki 5
-- Koi extra text mat likho, sirf JSON
-
-JSON:
-`;
-
-  const data = await geminiFetch({
-    contents: [{ parts: [{ text: prompt }] }],
-    generationConfig: {
-      temperature: 0.1,
-      maxOutputTokens: 1000,
-    },
-  });
-
-  const text = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
-
-  const jsonMatch = text.match(/\{[\s\S]*\}/);
-  if (!jsonMatch) {
-    throw new Error("AI ne sahi format mein reply nahi diya");
-  }
-
-  return JSON.parse(jsonMatch[0]);
 }
 
 // ═══════════════════════════════════════════════════
