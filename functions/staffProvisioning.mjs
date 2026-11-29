@@ -53,7 +53,22 @@ export function assertCallerIsCommander(callerProfile) {
   }
 }
 
-/** Validate and normalize the requested staff payload. */
+/**
+ * Validate and normalize the requested staff payload.
+ *
+ * H3 — TRAINEE LINK (one-time backfill note, NOT a live migration):
+ * a Trainee-role account can be linked to its trainee record by passing
+ * `traineeId` (the `trainees/{docId}` id, normally the chest-number
+ * record). provisionStaff then stamps `authUid` on that trainee doc, so
+ * Firestore rules can scope the trainee to their OWN doc
+ * (`trainees.authUid == request.auth.uid`). Existing trainee docs have NO
+ * authUid — they stay staff-visible only until linked. Backfill (one-time,
+ * run by the CC from the console / a script, never automatically here):
+ * for each Trainee-role users doc, find the trainee record by chestNo /
+ * regNo and set its authUid to the users doc id. The client
+ * (UserManagementPage) does not pass traineeId yet — that is a follow-up
+ * for whoever owns that screen; the server accepts it from today.
+ */
 export function normalizeStaffInput(data) {
   const d = data || {};
   const name = String(d.name ?? '').trim();
@@ -75,6 +90,10 @@ export function normalizeStaffInput(data) {
     assignedBatchIds = raw.map((x) => String(x)).filter(Boolean);
   }
 
+  // H3: optional link from a Trainee-role login to its trainee record.
+  // Only honoured for role Trainee; ignored for every other role.
+  const traineeId = role === 'Trainee' ? String(d.traineeId ?? '').trim() : '';
+
   return {
     name,
     email,
@@ -83,6 +102,7 @@ export function normalizeStaffInput(data) {
     phone: String(d.phone ?? '').trim(),
     designation: String(d.designation ?? '').trim(),
     assignedBatchIds,
+    traineeId,
   };
 }
 
@@ -124,7 +144,30 @@ export async function provisionStaff(adminAuth, adminDb, caller, input) {
       createdBy: caller.uid,
     });
 
-    return { uid: createdUid, email: input.email, role: input.role };
+    // 3) H3: link a Trainee-role login to its trainee record so rules can
+    //    scope the trainee to their own doc (trainees.authUid == auth uid).
+    //    Best-effort: a missing traineeId is not an error (legacy accounts
+    //    are linked later via the backfill note above); a failed link must
+    //    NOT roll back the account — it is recorded in the result instead.
+    //    The link write happens AFTER the profile write, so a failure here
+    //    never leaves an orphan Auth account (the rollback below only
+    //    covers steps 1–2).
+    let traineeLinked = false;
+    if (input.role === 'Trainee' && input.traineeId) {
+      try {
+        await adminDb.collection('trainees').doc(input.traineeId).set(
+          { authUid: createdUid, authUidLinkedAt: new Date().toISOString(), authUidLinkedBy: caller.uid },
+          { merge: true },
+        );
+        traineeLinked = true;
+      } catch (err) {
+        // Do not fail provisioning over the link — the CC can re-link
+        // later; surface it so the caller knows.
+        traineeLinked = false;
+      }
+    }
+
+    return { uid: createdUid, email: input.email, role: input.role, traineeLinked };
   } catch (err) {
     // Roll back the Auth account if the profile write failed, so we never
     // leave an orphaned login with no (or a wrong) profile.
