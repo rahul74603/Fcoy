@@ -59,7 +59,11 @@ const ACK_PATTERNS = [
 // ═══════════════════════════════════════════════════════════
 // MAIN FUNCTION: Quick check karo
 // ═══════════════════════════════════════════════════════════
-export function checkQuickResponse(text: string): QuickResponse {
+// @param confirmationPending — true while a write awaits "haan confirm".
+//   When set, bare ACK words (haan/ok/yes/theek hai) are NOT swallowed here
+//   (H13): they are the user's confirmation, not a greeting — the caller
+//   must route them to the pending write instead.
+export function checkQuickResponse(text: string, opts: { confirmationPending?: boolean } = {}): QuickResponse {
   const cleanText = text.trim();
   if (!cleanText) return { matched: false };
 
@@ -145,7 +149,11 @@ Bas naturally bolo, main samajh jaunga! 💪`,
   }
 
   // ─── ACKNOWLEDGMENT ───
-  if (ACK_PATTERNS.some((p) => p.test(cleanText))) {
+  // Narrowed (H13): when a confirmation is pending, a bare "haan/ok/yes"
+  // is the CONFIRMATION, not small talk — do not match here. The caller
+  // routes it to the pending write. Without a pending write the ACK
+  // patterns still answer instantly as before.
+  if (!opts.confirmationPending && ACK_PATTERNS.some((p) => p.test(cleanText))) {
     console.log("⚡ Quick Match: ACKNOWLEDGMENT");
     return {
       matched: true,
