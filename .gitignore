@@ -51,3 +51,9 @@ dist/
 # Company deploy ke local secrets + logs (kabhi git me nahi)
 deploy/bridges/
 deploy/logs/
+
+# Service-account key written by CI deploy steps (sa.json) — never commit
+sa.json
+
+# TypeScript incremental build info
+*.tsbuildinfo
