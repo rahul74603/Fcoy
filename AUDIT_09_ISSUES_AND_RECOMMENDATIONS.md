@@ -1,5 +1,11 @@
 # FCOY ERP — ISSUES & RECOMMENDATIONS
 
+> **⚠️ STATUS CORRECTIONS — 2026-11-29 audit:** #8 is still open (Ustad
+> dashboard is still a placeholder). #9 is dead code, not a live issue
+> (`AdminDashboard` is unrouted). #11, #12 and #13 are DONE — audit trail,
+> PDF generation and CSV import all exist now. The issue text below is kept
+> for history; each corrected item carries a status line.
+
 ## CRITICAL ISSUES
 
 ### 1. Subscription Enforcement: CLIENT-SIDE ONLY
@@ -50,12 +56,14 @@
 
 ### 8. Ustad Dashboard is Placeholder
 **Severity:** LOW
+**Status (2026-11-29): STILL OPEN — `UstadDashboard.tsx` is still 20 lines of static placeholder text.**
 **Location:** `src/features/dashboard/UstadDashboard.tsx`
 **Issue:** Only 20 lines, just a placeholder message. Ustad role has no meaningful dashboard.
 **Recommendation:** Implement Ustad dashboard with assigned duties, pending corrective actions, training schedule.
 
 ### 9. Admin Dashboard Uses Mock Data
 **Severity:** LOW
+**Status (2026-11-29): NOT A LIVE ISSUE — `AdminDashboard.tsx` was an orphan: it was not routed in `src/App.tsx`, so its hardcoded mock data (1,245 trainees, Alpha/Bravo/Charlie/Delta Coy) never rendered. It was deleted from `src/` in a parallel fix on 2026-11-29.**
 **Location:** `src/features/dashboard/AdminDashboard.tsx`
 **Issue:** 182 lines with hardcoded mock data. Not connected to real Firestore data.
 **Recommendation:** Either implement with real data or remove if unused.
@@ -68,18 +76,21 @@
 
 ### 11. No Audit Trail
 **Severity:** MEDIUM
+**Status (2026-11-29): DONE — audit trail exists now: `AuditLogScreen` (`/audit-log`, CC-only) + audit services, read-only, 500-row cap. (No error state on the screen — minor gap.)**
 **Location:** N/A
 **Issue:** No change history logging. No way to see who changed what and when.
 **Recommendation:** Implement audit trail for critical operations (user role changes, financial transactions, leave approvals).
 
 ### 12. No PDF Generation
 **Severity:** LOW
+**Status (2026-11-29): DONE — PDF generation exists now: `pdf.service.ts` + `jspdf` (+ `jspdf-autotable`), used by Reports and fund screens.**
 **Location:** N/A
 **Issue:** No report PDF export. Reports are screen-only.
 **Recommendation:** Implement PDF generation for reports, leave letters, inspection reports.
 
 ### 13. No Bulk Import
 **Severity:** LOW
+**Status (2026-11-29): DONE — CSV import exists now: `csvImport.service.ts`.**
 **Location:** N/A
 **Issue:** No CSV import for trainees. Manual entry only.
 **Recommendation:** Implement CSV import for trainee registration.
