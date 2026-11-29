@@ -41,6 +41,7 @@ export interface StaffLeave {
   status: LeaveStatus;
   appliedAt: Date | null;
   appliedBy: string;                   // userId - self or clerk
+  applicantUid?: string;               // M2: Auth uid of the caller who filed this leave (must equal request.auth.uid on create)
   approvedBy: string;
   approvedByName: string;
   approvalDate: Date | null;
