@@ -294,7 +294,6 @@ export const BatchProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [allBatches]);
 
   const refreshBatches = useCallback(() => {
-    console.log('Batches are real-time synced via onSnapshot');
   }, []);
 
   return (

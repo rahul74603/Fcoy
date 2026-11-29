@@ -94,6 +94,17 @@ export interface Trainee {
   // ── Identity ──
   regNo: string;              // Registration number (UNIQUE)
   chestNo?: string;           // Chest number (UNIQUE within batch)
+  // H3 — Auth uid of this trainee's login account (users/{uid} with role
+  // Trainee). Firestore rules scope a Trainee to the ONE doc whose
+  // authUid == request.auth.uid — without it a trainee can list the whole
+  // roster. Set server-side by createStaffAccount when a Trainee-role
+  // account is created with a traineeId (see functions/staffProvisioning
+  // .mjs). Legacy docs have NO authUid and are staff-only until linked.
+  // ONE-TIME BACKFILL (not a live migration — run once by the CC, e.g. a
+  // console script): for each users doc with role Trainee, find the
+  // trainee record by chestNo/regNo and set its authUid to that users
+  // doc id. Do NOT auto-backfill at runtime (no trusted mapping exists).
+  authUid?: string;
   serviceNo?: string;         // Service number (UNIQUE)
   rollNo?: string;            // Roll number (UNIQUE within batch)
   rank: TraineeRank;

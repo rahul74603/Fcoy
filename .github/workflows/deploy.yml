@@ -14,12 +14,7 @@ on:
       - '.gitignore'
       - 'docs/**'
 
-  workflow_dispatch:
-    inputs:
-      skip_typecheck:
-        description: 'TypeScript check skip karein? (urgent deploy ke liye)'
-        type: boolean
-        default: false
+  workflow_dispatch:  # manual runs always typecheck (typecheck-escape hatch removed 2026-11-29; see H9)
 
 concurrency:
   group: firebase-deploy
@@ -38,15 +33,20 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '20'
           cache: 'npm'
 
       - name: Install dependencies
         run: npm ci
 
       - name: TypeScript check
-        if: ${{ !inputs.skip_typecheck }}
         run: npx tsc --noEmit -p tsconfig.json
+
+      - name: Tests (security + rules audit)
+        run: npm test
+
+      - name: Lint (typecheck + format check + CI guards)
+        run: npm run lint
 
       - name: Build
         env:
@@ -76,7 +76,7 @@ jobs:
           set -euo pipefail
           printf '%s' '${{ secrets.FIREBASE_SERVICE_ACCOUNT }}' > "$GOOGLE_APPLICATION_CREDENTIALS"
           chmod 600 "$GOOGLE_APPLICATION_CREDENTIALS"
-          npm install --prefix functions
+          npm ci --prefix functions
           npx --yes -p firebase-tools@13 firebase deploy --only functions --project training-command-erp --non-interactive
           rm -f "$GOOGLE_APPLICATION_CREDENTIALS"
 
@@ -117,7 +117,7 @@ jobs:
             echo "| | |"
             echo "|---|---|"
             echo "| **Live URL** | https://training-command-erp.web.app |"
-            echo "| **Functions** | 4 (staff + backup) |"
+            echo "| **Functions** | 5 callables (AI proxy ×4 + staff provisioning; backup triggers in backup.mjs are dead code, never deployed) |"
             echo "| **Storage Rules** | ✅ |"
             echo "| **Firestore Rules** | ✅ |"
             echo "| **Commit** | \`${{ github.sha }}\` |"

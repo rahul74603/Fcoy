@@ -8,6 +8,22 @@ rules_version = '2';
 // documents (the `documents/` tree) are managed by Clerk/CC (verification
 // screen) and QM (kit records may attach bills). Deletes are restricted
 // to the Company Commander.
+//
+// H3 — TRAINEE SCOPING (best path-based approximation):
+//   Storage paths carry a REGISTRATION NUMBER, not an Auth uid:
+//     documents/{regNo}/{doc}_{ts}_{file}
+//     trainees/{regNo}/profile/{ts}_{file}
+//   A Storage rule cannot map regNo → Auth uid (rules cannot query
+//   Firestore by field, only get() by exact doc id, and trainee doc ids
+//   are auto-ids, not regNos). So there is NO way to express "the owning
+//   trainee" from these paths — reads therefore fall back to ACTIVE STAFF
+//   ONLY. Trainees can no longer read other trainees' Aadhaar/
+//   certificates/photos (previously ANY active user, including Trainees,
+//   could read both trees). The proper fix is a path migration to
+//   uid-based paths (e.g. documents/{uid}/...), which is a client +
+//   migration decision, NOT done here.
+//   Bills are finance documents: reads are CC/QM only (previously any
+//   active user, including Trainees, could read every bill).
 // ═══════════════════════════════════════════════════════════════════════
 
 service firebase.storage {
@@ -22,32 +38,73 @@ service firebase.storage {
     function role() {
       return userDoc().role;
     }
+    // Match firestore.rules roleKey() — stored values may be 'CC', 'qm', etc.
+    // (Previously Storage used exact 'Company Commander' only, so a stored
+    // 'cc' worked in Firestore but failed Storage writes — L6.)
+    function roleKey() {
+      return role() is string ? role().lower() : '';
+    }
     function isActive() {
       return signedIn() && userDoc().isActive != false;
     }
-    function isCC()    { return isActive() && role() == 'Company Commander'; }
-    function isClerk() { return isActive() && role() == 'Clerk'; }
-    function isQM()    { return isActive() && role() == 'Quarter Master'; }
+    function isCC()    {
+      return isActive() && (
+        role() == 'Company Commander'
+        || roleKey() == 'cc'
+        || roleKey() == 'commander'
+        || roleKey() == 'company commander'
+      );
+    }
+    function isClerk() {
+      return isActive() && (role() == 'Clerk' || roleKey() == 'clerk');
+    }
+    function isQM()    {
+      return isActive() && (
+        role() == 'Quarter Master'
+        || roleKey() == 'qm'
+        || roleKey() == 'quartermaster'
+        || roleKey() == 'quarter master'
+      );
+    }
+    // Active staff (CC/Clerk/QM/Ustad/SO) — the read tier for trainee files.
+    function isStaff() {
+      return isActive() && (
+        isCC() || isClerk() || isQM()
+        || role() == 'Ustad' || roleKey() == 'ustad'
+        || role() == 'Senior Officer / Inspector' || roleKey() == 'so'
+      );
+    }
+    // Finance tier (CC/QM) — the read tier for bills.
+    function isFinance() {
+      return isCC() || isQM();
+    }
 
     // File-type/size guard for uploads (images + PDF).
+    // NOTE: parentheses matter — && binds tighter than ||, so without them
+    // a PDF of ANY size would pass the 10 MB cap.
     function validDocUpload() {
       return request.resource.size < 10 * 1024 * 1024
-        && request.resource.contentType.matches('image/.*')
-        || request.resource.contentType == 'application/pdf';
+        && (request.resource.contentType.matches('image/.*')
+        || request.resource.contentType == 'application/pdf');
     }
 
     // ── Trainee verification documents ──
-    // Clerk/CC upload and manage; QM may upload (kit-related); all active
-    // staff may read (verification status is viewed across dashboards).
+    // Clerk/CC upload and manage; QM may upload (kit-related); ACTIVE
+    // STAFF ONLY may read (H3: previously any active user incl. Trainees
+    // could read every trainee's Aadhaar/certificates — see header: the
+    // path carries regNo, not uid, so staff-only is the strongest rule
+    // these paths allow).
     match /documents/{allPaths=**} {
-      allow read:  if isActive();
+      allow read:  if isStaff();
       allow write: if (isCC() || isClerk() || isQM()) && validDocUpload();
       allow delete: if isCC();
     }
 
     // ── Trainee photos (stored directly when used) ──
+    // Same H3 fallback as documents/: path is trainees/{regNo}/...,
+    // regNo is not a uid, so reads are active-staff-only.
     match /trainees/{allPaths=**} {
-      allow read:  if isActive();
+      allow read:  if isStaff();
       allow write: if (isCC() || isClerk() || isQM())
                    && request.resource.size < 15 * 1024 * 1024
                    && request.resource.contentType.matches('image/.*');
@@ -55,8 +112,10 @@ service firebase.storage {
     }
 
     // ── Bill / receipt uploads (finance) — CC + QM ──
+    // Reads are finance-tier only (H3): Trainees/Clerk/Ustad/SO can no
+    // longer read bills.
     match /bills/{allPaths=**} {
-      allow read:  if isActive();
+      allow read:  if isFinance();
       allow write: if (isCC() || isQM()) && validDocUpload();
       allow delete: if isCC();
     }

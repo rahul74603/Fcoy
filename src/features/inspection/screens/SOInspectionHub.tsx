@@ -28,6 +28,7 @@ import {
   type Inspection, type Finding, type Severity, type ResponsibleRole,
 } from '../types/inspection.types';
 import { localDateISOString } from '../../../utils/localDate';
+import { useToast, ConfirmDialog } from '../../../components/Toast';
 import { collection, getDocs } from 'firebase/firestore';
 import { db } from '../../../config/firebase';
 import { showDoc } from '../../../utils/devDataFilter';
@@ -97,6 +98,7 @@ const Section: React.FC<{
 const SOInspectionHub: React.FC = () => {
   const { user } = useAuth();
   const { allBatches } = useBatch();
+  const toast = useToast();
 
   const me: AppUserLike = useMemo(() => ({
     uid: user?.uid ?? '',
@@ -139,15 +141,12 @@ const SOInspectionHub: React.FC = () => {
     setError('');
     try {
       const [insp, fnd] = await Promise.all([
-        getInspections(me).catch(e => {
-          console.warn('Inspections load failed:', e);
-          return [] as Inspection[];
-        }),
-        getFindings(me).catch(e => {
-          console.warn('Findings load failed:', e);
-          return [] as Finding[];
-        }),
-      ]);
+        getInspections(me),
+        getFindings(me),
+      ]).catch((e: unknown) => {
+        // H11: a failed fetch must not render as an empty list.
+        throw e instanceof Error ? e : new Error('Inspections load failed');
+      });
       setInspections(insp);
       setFindings(fnd);
 
@@ -180,18 +179,26 @@ const SOInspectionHub: React.FC = () => {
 
   const today = localDateISOString();
 
+  // M4: defence-in-depth — SO rows are filtered client-side to assigned
+  // batches even though inspection.api.ts already scopes them server-side
+  // in the query layer. CC is unrestricted.
+  const inScope = useCallback((batchId: string) =>
+    ccActive || (me.assignedBatchIds ?? []).includes(batchId), [ccActive, me.assignedBatchIds]);
+  const scopedInspections = useMemo(() => inspections.filter(i => soActive ? inScope(i.batchId) : true), [inspections, soActive, inScope]);
+  const scopedFindings = useMemo(() => findings.filter(f => soActive ? inScope(f.batchId) : true), [findings, soActive, inScope]);
+
   // ── Stats ──
   const stats = useMemo(() => {
-    const open = findings.filter(f => f.status !== 'closed');
-    const critical = findings.filter(f => f.severity === 'critical' && f.status !== 'closed');
-    const pendingVerify = findings.filter(f => f.status === 'submitted');
-    const inProgress = findings.filter(f => f.status === 'in_progress' || f.status === 'open' || f.status === 'rework');
-    const overdue = findings.filter(f => f.status !== 'closed' && f.dueDate && f.dueDate < today);
-    const closed = findings.filter(f => f.status === 'closed');
-    const total = findings.length || 0;
+    const open = scopedFindings.filter(f => f.status !== 'closed');
+    const critical = scopedFindings.filter(f => f.severity === 'critical' && f.status !== 'closed');
+    const pendingVerify = scopedFindings.filter(f => f.status === 'submitted');
+    const inProgress = scopedFindings.filter(f => f.status === 'in_progress' || f.status === 'open' || f.status === 'rework');
+    const overdue = scopedFindings.filter(f => f.status !== 'closed' && f.dueDate && f.dueDate < today);
+    const closed = scopedFindings.filter(f => f.status === 'closed');
+    const total = scopedFindings.length || 0;
     const compliance = total ? Math.round((closed.length / total) * 100) : 100;
     return { open, critical, pendingVerify, inProgress, overdue, closed, compliance };
-  }, [findings, today]);
+  }, [scopedFindings, today]);
 
   // ── Inspection form ──
   const blankInsp = {
@@ -221,7 +228,7 @@ const SOInspectionHub: React.FC = () => {
         subject: inspForm.subject, observations: inspForm.observations,
         status: 'submitted', severity: inspForm.severity, remarks: inspForm.remarks,
       });
-      setShowInspModal(false); setInspForm(blankInsp); await load();
+      setShowInspModal(false); setInspForm(blankInsp); toast.success('Inspection saved'); await load();
     } catch (e: any) { setError(e?.message ?? 'Save failed'); }
     finally { setBusy(false); }
   };
@@ -254,7 +261,7 @@ const SOInspectionHub: React.FC = () => {
         assignedToRole: findingForm.assignedToRole, assignedToName: findingForm.assignedToName,
         dueDate: findingForm.dueDate, correctiveAction: findingForm.correctiveAction,
       });
-      setShowFindingModal(false); setSelectedInspection(null); setFindingForm(blankFinding); await load();
+      setShowFindingModal(false); setSelectedInspection(null); setFindingForm(blankFinding); toast.success('Finding saved'); await load();
     } catch (e: any) { setError(e?.message ?? 'Save failed'); }
     finally { setBusy(false); }
   };
@@ -268,26 +275,35 @@ const SOInspectionHub: React.FC = () => {
     finally { setBusy(false); }
   };
 
-  const removeInspection = async (i: Inspection) => {
-    if (!window.confirm(`Inspection "${i.subject}" delete karein?`)) return;
-    try { await deleteInspection(me, i); await load(); } catch (e: any) { setError(e?.message ?? 'Delete failed'); }
-  };
-  const removeFinding = async (f: Finding) => {
-    if (!window.confirm(`Finding "${f.title}" delete karein?`)) return;
-    try { await deleteFinding(me, f); await load(); } catch (e: any) { setError(e?.message ?? 'Delete failed'); }
+  const [confirmDelete, setConfirmDelete] = useState<{ kind: 'inspection' | 'finding'; id: string; label: string } | null>(null);
+  const removeInspection = async (i: Inspection) => { setConfirmDelete({ kind: 'inspection', id: i.id, label: i.subject }); };
+  const removeFinding = async (f: Finding) => { setConfirmDelete({ kind: 'finding', id: f.id, label: f.title }); };
+  const doDelete = async () => {
+    if (!confirmDelete) return;
+    const target = confirmDelete.kind === 'inspection'
+      ? inspections.find((x) => x.id === confirmDelete.id)
+      : findings.find((x) => x.id === confirmDelete.id);
+    setConfirmDelete(null);
+    if (!target) return;
+    try {
+      if (confirmDelete.kind === 'inspection') await deleteInspection(me, target as Inspection);
+      else await deleteFinding(me, target as Finding);
+      toast.success('Deleted');
+      await load();
+    } catch (e: any) { setError(e?.message ?? 'Delete failed'); toast.error('Delete failed'); }
   };
 
   // ── Filters ──
-  const filteredInspections = useMemo(() => inspections.filter(i =>
+  const filteredInspections = useMemo(() => scopedInspections.filter(i =>
     (batchFilter === 'ALL' || i.batchId === batchFilter) &&
     (!query || (i.subject + i.inspectorName + i.inspectionType).toLowerCase().includes(query.toLowerCase()))
-  ), [inspections, batchFilter, query]);
+  ), [scopedInspections, batchFilter, query]);
 
-  const filteredFindings = useMemo(() => findings.filter(f =>
+  const filteredFindings = useMemo(() => scopedFindings.filter(f =>
     (batchFilter === 'ALL' || f.batchId === batchFilter) &&
     (statusFilter === 'ALL' || f.status === statusFilter) &&
     (!query || (f.title + f.assignedToRole + f.responsibleArea).toLowerCase().includes(query.toLowerCase()))
-  ), [findings, batchFilter, statusFilter, query]);
+  ), [scopedFindings, batchFilter, statusFilter, query]);
 
   // For responsible roles (Clerk/QM/Ustad), only show their assigned findings
   const myFindings = useMemo(() => {
@@ -335,6 +351,13 @@ const SOInspectionHub: React.FC = () => {
         </div>
       )}
 
+      <ConfirmDialog open={!!confirmDelete} title="Delete karein?" message={confirmDelete ? `"${confirmDelete.label}" permanently delete ho jayega. Ye action undo nahi ho sakta.` : ''} onConfirm={doDelete} onCancel={() => setConfirmDelete(null)} />
+      {soActive && (
+        <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-3 text-sm text-indigo-800">
+          Showing only inspections &amp; findings for your assigned batches ({assignableBatches.length} batch{assignableBatches.length === 1 ? '' : 'es'}).
+          {assignableBatches.length === 0 && ' Aapko koi batch assigned nahi hai — isliye yahan koi inspection nahi dikh raha.'}
+        </div>
+      )}
       {assignableBatches.length === 0 && canWrite && (
         <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 text-sm text-amber-800">
           Aapko koi batch assigned nahi hai. Company Commander se <b>assignedBatchIds</b> me batch add karwayein.
@@ -461,7 +484,7 @@ const SOInspectionHub: React.FC = () => {
           icon={<FileSearch size={14} />} count={filteredInspections.length} accent="border-l-indigo-600"
           defaultOpen={true}>
           <div className="space-y-2 max-h-[520px] overflow-auto">
-            {filteredInspections.length === 0 && <p className="text-center text-sm text-slate-400 py-10">No inspections.</p>}
+            {filteredInspections.length === 0 && <p className="text-center text-sm text-slate-400 py-10">{soActive ? 'Aapke assigned batches me koi inspection nahi hai.' : 'No inspections.'}</p>}
             {filteredInspections.map(i => (
               <div key={i.id} className="border border-slate-200 rounded-lg p-3">
                 <div className="flex items-start justify-between gap-2">

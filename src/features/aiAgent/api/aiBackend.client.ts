@@ -75,6 +75,12 @@ export async function callGemini(payload: {
   contents: unknown;
   generationConfig?: unknown;
   systemInstruction?: unknown;
+  /**
+   * Gemini functionDeclarations shape: [{ functionDeclarations: [...] }].
+   * The server (functions/index.js aiGemini) forwards `tools` verbatim to
+   * Gemini — the client MUST send the Gemini shape, not OpenAI's.
+   */
+  tools?: unknown;
 }): Promise<Record<string, unknown>> {
   const fn = httpsCallable<typeof payload, Record<string, unknown>>(
     functions()!, 'aiGemini',
@@ -109,6 +115,53 @@ export function browserKeysAllowed(): boolean {
   // Production builds never use bundled secrets. Local dev may opt in.
   return import.meta.env.DEV === true
     && import.meta.env.VITE_AI_ALLOW_BROWSER_KEYS === 'true';
+}
+
+/**
+ * Lightweight cloud-AI availability probe (C8): one minimal aiGroq call
+ * (1 output token) through the existing callable path, with a short
+ * timeout. The callable itself enforces auth + CC-only role server-side,
+ * so the outcome is per-user and honest:
+ *   • success → cloud AI is really reachable for this user.
+ *   • permission-denied / unauthenticated → the backend is up but this
+ *     user may not use cloud AI (only the Company Commander can).
+ *   • failed-precondition → functions deployed but no AI key configured.
+ *   • anything else / timeout → functions unreachable or down.
+ * Callers cache the result (see ai.config probeCloudAI) — never probe
+ * on every message.
+ */
+export async function probeBackendAI(timeoutMs = 5000): Promise<{ available: boolean; reason: string }> {
+  try {
+    const r = await Promise.race([
+      callGroq({ messages: [{ role: 'user', content: 'ping' }], temperature: 0, maxTokens: 1 }),
+      new Promise<never>((_res, rej) => setTimeout(() => rej(new Error('probe-timeout')), timeoutMs)),
+    ]);
+    void r;
+    return { available: true, reason: 'backend-ok' };
+  } catch (e: any) {
+    const code = String(e?.code ?? '');
+    const msg = String(e?.message ?? e ?? '');
+    if (/probe-timeout|deadline-exceeded|unavailable|network|fetch|failed to fetch/i.test(code + msg)) {
+      return { available: false, reason: 'backend-unreachable' };
+    }
+    if (/permission-denied|unauthenticated/i.test(code + msg)) {
+      return { available: false, reason: 'not-authorized' };
+    }
+    if (/failed-precondition|not configured/i.test(code + msg)) {
+      // Groq not configured — Gemini alone may still be the live path.
+      // One minimal Gemini probe before declaring cloud AI unavailable.
+      try {
+        await Promise.race([
+          callGemini({ contents: [{ role: 'user', parts: [{ text: 'ping' }] }], generationConfig: { temperature: 0, maxOutputTokens: 1 } }),
+          new Promise<never>((_res, rej) => setTimeout(() => rej(new Error('probe-timeout')), timeoutMs)),
+        ]);
+        return { available: true, reason: 'backend-ok-gemini-only' };
+      } catch {
+        return { available: false, reason: 'not-configured' };
+      }
+    }
+    return { available: false, reason: 'backend-error' };
+  }
 }
 
 export { AI_CONFIG };

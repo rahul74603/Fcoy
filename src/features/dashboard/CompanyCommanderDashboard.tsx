@@ -26,36 +26,13 @@ import { normalizePlatoon, PLATOON_OPTIONS } from '../../utils/platoon';
 // ─── Staff Module API ───────────────────────
 import { getStaffSummary } from '../../features/ustad/api/staff.api';
 import { ReportButton } from '../../components/common/ReportButton';
+import { FIXED_TRAINING_ITEMS, REQUIRED_DOCS } from '../../config/businessConstants';
 
 
 // ─────────────────────────────────────────────
 // CONSTANTS
 // ─────────────────────────────────────────────
-const FIXED_TRAINING_ITEMS = [
-  { name: 'DM Shoes', emoji: '👞', category: 'Footwear', hasSizes: true },
-  { name: 'PT Shoes', emoji: '👟', category: 'Footwear', hasSizes: true },
-  { name: 'Ankle Shoes', emoji: '🥾', category: 'Footwear', hasSizes: true },
-  { name: 'PT T-Shirt', emoji: '👕', category: 'Uniform', hasSizes: true },
-  { name: 'Ground Sheet', emoji: '🛏️', category: 'Bedding' },
-  { name: 'Plate', emoji: '🍽️', category: 'Mess Item' },
-  { name: 'Glass', emoji: '🥤', category: 'Mess Item' },
-  { name: 'Bucket', emoji: '🪣', category: 'Equipment' },
-  { name: 'Mug', emoji: '☕', category: 'Mess Item' },
-  { name: 'Mess Tin', emoji: '🥫', category: 'Mess Item' },
-  { name: 'Mosquito Net', emoji: '🦟', category: 'Bedding' },
-  { name: 'Water Bottle', emoji: '💧', category: 'Equipment' },
-  { name: 'Towel', emoji: '🧻', category: 'Equipment' },
-  { name: 'Lock', emoji: '🔒', category: 'Equipment' },
-];
-
-const REQUIRED_DOCS = [
-  'aadharCard', 'domicileCertificate', 'marksheet10th',
-  'characterCertificate', 'medicalFitnessCert', 'eyeTestReport',
-  'bloodGroupReport', 'policeVerification', 'noCriminalRecord',
-  'passportPhoto', 'fullBodyPhoto', 'bankPassbook',
-  'recruitmentAdmitCard', 'offerLetter',
-];
-
+// M8: FIXED_TRAINING_ITEMS + REQUIRED_DOCS imported from config/businessConstants.ts
 const DOC_LABELS: Record<string, string> = {
   aadharCard: 'Aadhar Card',
   domicileCertificate: 'Domicile Certificate',

@@ -13,6 +13,65 @@ export type Role = 'Company Commander' | 'Clerk' | 'Quarter Master' | 'Ustad' | 
 export const normalizeRoleInput = (r: unknown): string =>
   String(r ?? '').trim().toLowerCase();
 
+/**
+ * Canonical role name (M12 — single source of truth). Previously
+ * AuthContext.normalizeRole, App.tsx, Sidebar.tsx and inspection.api.ts
+ * each had their own alias table; they now delegate here. Behaviour is
+ * identical to the old AuthContext mapping, including Trainee aliases.
+ */
+export const normalizeRole = (value: unknown): string => {
+  const key = normalizeRoleInput(value);
+  if (key === 'qm' || key === 'quartermaster') return 'Quarter Master';
+  if (key === 'cc' || key === 'commander' || key === 'company commander') return 'Company Commander';
+  if (key === 'clerk') return 'Clerk';
+  if (key === 'ustad' || key === 'instructor') return 'Ustad';
+  if (key === 'so' || key === 'senior officer' || key === 'inspector'
+      || key === 'senior officer / inspector' || key === 'senior officer/inspector')
+    return 'Senior Officer / Inspector';
+  if (key === 'trainee' || key === 'trainee senior' || key === 'course trainee senior'
+      || key === 'senior trainee' || key === 'course trainee' || key === 'cts')
+    return 'Trainee';
+  return String(value ?? 'Unassigned');
+};
+
+/** Canonical role names, for route/Sidebar gating. */
+export const ROLE_COMPANY_COMMANDER = 'Company Commander' as const;
+export const ROLE_QUARTER_MASTER = 'Quarter Master' as const;
+export const ROLE_CLERK = 'Clerk' as const;
+export const ROLE_USTAD = 'Ustad' as const;
+export const ROLE_SENIOR_OFFICER = 'Senior Officer / Inspector' as const;
+export const ROLE_TRAINEE = 'Trainee' as const;
+
+/** Route role groups (M12/M13) — previously hardcoded in App.tsx. */
+export const ALL_ROLES = [ROLE_COMPANY_COMMANDER, ROLE_QUARTER_MASTER, ROLE_CLERK, ROLE_USTAD] as const;
+export const QM_ROLES = [ROLE_COMPANY_COMMANDER, ROLE_QUARTER_MASTER] as const;
+export const CLERK_ROLES = [ROLE_COMPANY_COMMANDER, ROLE_CLERK] as const;
+export const WELFARE_ROLES = [ROLE_COMPANY_COMMANDER, ROLE_CLERK, ROLE_QUARTER_MASTER] as const;
+export const STAFF_MANAGE_ROLES = [ROLE_COMPANY_COMMANDER, ROLE_CLERK] as const;
+export const STAFF_VIEW_ROLES = [ROLE_COMPANY_COMMANDER, ROLE_CLERK, ROLE_USTAD] as const;
+export const USTAD_ROLES = [ROLE_COMPANY_COMMANDER, ROLE_USTAD] as const;
+export const SO_ROLES = [ROLE_COMPANY_COMMANDER, ROLE_SENIOR_OFFICER] as const;
+export const SO_INSPECTIONS_ROLES = [
+  ROLE_COMPANY_COMMANDER, ROLE_SENIOR_OFFICER, ROLE_CLERK, ROLE_QUARTER_MASTER, ROLE_USTAD,
+] as const;
+export const COMMANDER_ONLY_ROLES = [ROLE_COMPANY_COMMANDER] as const;
+export const TRAINEE_ROLES = [ROLE_TRAINEE] as const;
+
+/**
+ * UI gating helper: CC bypasses every role list (same behaviour as
+ * ProtectedRoute and the old Sidebar.hasAccess). Role strings are
+ * normalised first, so 'cc'/'qm' aliases match too.
+ */
+export const hasRoleAccess = (role: string | null | undefined, allowedRoles: readonly string[]): boolean => {
+  if (!role) return false;
+  const canonical = normalizeRole(role);
+  if (canonical === ROLE_COMPANY_COMMANDER) return true;
+  return allowedRoles.some((r) => normalizeRole(r) === canonical);
+};
+
+export const isCompanyCommander = (role: string | null | undefined): boolean =>
+  normalizeRole(role) === ROLE_COMPANY_COMMANDER;
+
 /** Only Company Commander may approve / reject / return (finalize) leave. */
 export const canApproveLeave = (role: Role): boolean =>
   normalizeRoleInput(role) === 'company commander';

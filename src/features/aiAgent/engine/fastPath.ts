@@ -14,6 +14,7 @@
 import { runQuery } from './queryEngine';
 import { findStock } from './stockEngine';
 import { matchCollections, type CollectionDef } from '../knowledge/collectionRegistry';
+import type { AgentContext } from './agentContext';
 
 export interface FastResult {
   reply: string;
@@ -56,14 +57,14 @@ const LIST_WORDS   = ['list', 'dikhao', 'batao naam', 'sabhi', 'saare', 'names']
 // ─────────────────────────────────────────────
 // MAIN
 // ─────────────────────────────────────────────
-export async function tryFastPath(message: string): Promise<FastResult | null> {
+export async function tryFastPath(message: string, agentCtx?: AgentContext): Promise<FastResult | null> {
   const t = ` ${message.toLowerCase().trim()} `;
 
   // ══════ 1. GROUP-BY: "state wise trainees" ══════
   if (has(t, ...GROUP_WORDS)) {
     const dim = DIMENSIONS.find(d => has(t, ...d.words));
     if (dim) {
-      const r = await runQuery({ collection: 'trainees', groupBy: dim.field });
+      const r = await runQuery({ collection: 'trainees', groupBy: dim.field, agentCtx });
       if (!r.groups?.length) return null;
 
       const total = r.groups.reduce((s, g) => s + g.count, 0);
@@ -85,7 +86,7 @@ export async function tryFastPath(message: string): Promise<FastResult | null> {
       collection: 'trainees',
       filters: [{ field: 'attn', op: 'eq', value: attn.code }],
       select: ['chestNo', 'name', 'platoon'],
-      limit: 30,
+      limit: 30, agentCtx,
     });
     const names = r.rows.length
       ? '\n\n' + r.rows.map((x: any) => `• #${x.chestNo ?? '—'} ${x.name ?? ''}`).join('\n')
@@ -101,7 +102,7 @@ export async function tryFastPath(message: string): Promise<FastResult | null> {
   if (has(t, ...COUNT_WORDS) && has(t, 'trainee', 'rangroot', 'jawan', 'recruit', 'bacche')) {
     // Kis value par filter? — state/religion/category me se dhoondo
     for (const dim of DIMENSIONS) {
-      const probe = await runQuery({ collection: 'trainees', groupBy: dim.field });
+      const probe = await runQuery({ collection: 'trainees', groupBy: dim.field, agentCtx });
       const hit = probe.groups?.find(g =>
         g.value && g.value !== '(blank)' && t.includes(g.value.toLowerCase()),
       );
@@ -115,7 +116,7 @@ export async function tryFastPath(message: string): Promise<FastResult | null> {
 
     // Koi filter nahi mila → total count
     if (!has(t, ...GROUP_WORDS)) {
-      const r = await runQuery({ collection: 'trainees' });
+      const r = await runQuery({ collection: 'trainees', agentCtx });
       return {
         reply: `👥 Is batch me kul **${r.totalMatched} trainees** hain.`,
         toolSummary: `trainees: ${r.totalMatched}`,
@@ -197,7 +198,7 @@ export async function tryFastPath(message: string): Promise<FastResult | null> {
       const r = await runQuery({
         collection: col.name,
         aggregate: { field: amtField, fn: 'sum' },
-        useActiveBatch: false,
+        useActiveBatch: false, agentCtx,
       });
       if (r.totalMatched > 0) {
         const total = r.aggregate?.value ?? 0;
@@ -217,7 +218,7 @@ export async function tryFastPath(message: string): Promise<FastResult | null> {
       collection: 'vendor_entries',
       aggregate: { field: 'dueAmount', fn: 'sum' },
       groupBy: 'vendorName',
-      useActiveBatch: false,
+      useActiveBatch: false, agentCtx,
     });
     const withDue = (r.groups ?? []).filter(g => (g.sum ?? 0) > 0);
     const total = r.aggregate?.value ?? 0;
@@ -238,7 +239,7 @@ export async function tryFastPath(message: string): Promise<FastResult | null> {
       collection: 'trainees',
       select: ['chestNo', 'name', 'platoon', 'state'],
       sortBy: 'chestNo',
-      limit: 30,
+      limit: 30, agentCtx,
     });
     if (!r.totalMatched) return null;
     const lines = r.rows

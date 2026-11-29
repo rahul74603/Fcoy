@@ -50,6 +50,17 @@ check(/isDevData/.test(fsRules) && /canReadDevData/.test(fsRules),
   'dev/test data isolation rules present');
 check(/match \/subscription\/\{docId\}/.test(fsRules), 'subscription write governed');
 check(/match \/customers/.test(fsRules), 'customers/bridge collections governed');
+// Round-2 rules (H12/C2/H3/M2): previously ungoverned collections now have
+// rules, and the new scoping constraints are present in the rules text.
+check(/match \/devTools\/\{docId\}/.test(fsRules), 'devTools collection governed (H12)');
+check(/match \/fcm_tokens\/\{tokenId\}/.test(fsRules), 'fcm_tokens collection governed (H12)');
+check(/match \/notifications\/\{id\}/.test(fsRules), 'notifications collection governed (H12)');
+check(/docId == 'ownerKey'/.test(fsRules) && /allow write: if false/.test(fsRules),
+  'subscription ownerKey doc split + no direct client writes to subscription (C1/C2)');
+check(/authUid.*== request\.auth\.uid/.test(fsRules),
+  'trainee reads scoped by authUid (H3)');
+check(/applicantUid == request\.auth\.uid/.test(fsRules),
+  'staff_leave create requires applicantUid == caller (M2)');
 
 console.log('\n■ STORAGE RULES');
 const stRules = read('storage.rules');

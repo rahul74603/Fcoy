@@ -14,7 +14,7 @@ import {
   serverTimestamp,
   Timestamp,
 } from 'firebase/firestore';
-import { db } from '../../../config/firebase';
+import { db, auth } from '../../../config/firebase';
 import { showDoc } from '../../../utils/devDataFilter';
 import { toJSDate } from '../../../utils/date.utils';
 import {
@@ -72,6 +72,10 @@ const docToLeave = (
   status: (data.status as LeaveStatus) ?? 'pending',
   appliedAt: toJSDate(data.appliedAt),
   appliedBy: (data.appliedBy as string) ?? '',
+  // M2: the Firestore rule requires applicantUid == request.auth.uid on
+  // create, so the applicant is always the caller (nobody can file leave
+  // for someone else). Older docs without the field read as ''.
+  applicantUid: (data.applicantUid as string) ?? '',
   approvedBy: (data.approvedBy as string) ?? '',
   approvedByName: (data.approvedByName as string) ?? '',
   approvalDate: toJSDate(data.approvalDate),
@@ -177,6 +181,12 @@ export const applyLeave = async (
       staffName,
       forceNumber,
       rank,
+      // M2: applicantUid MUST be the caller's uid — the Firestore rule
+      // denies creation otherwise (nobody can file leave for someone else).
+      // applyLeave is always called from a signed-in screen, so currentUser
+      // is present here; if it ever is not, creation is denied server-side
+      // rather than silently filing under a wrong identity.
+      applicantUid: auth.currentUser?.uid ?? '',
       batchId: batchId ?? '',
       batchNumber: batchNumber ?? '',
       leaveTypeId: formData.leaveTypeId,

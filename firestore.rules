@@ -57,7 +57,11 @@ service cloud.firestore {
       return role() is string ? role().lower() : '';
     }
     function isCC() {
-      return signedIn() && (
+      // isActive() included: a deactivated CC must lose write/delete power
+      // (users/config/subscription/customers paths use isCC() directly).
+      // isActive() is true when the field is missing, so first-run and
+      // legacy profiles without the field are unaffected.
+      return signedIn() && isActive() && (
         role() == 'Company Commander'
         || roleKey() == 'cc'
         || roleKey() == 'commander'
@@ -65,10 +69,10 @@ service cloud.firestore {
       );
     }
     function isClerk() {
-      return signedIn() && (role() == 'Clerk' || roleKey() == 'clerk');
+      return signedIn() && isActive() && (role() == 'Clerk' || roleKey() == 'clerk');
     }
     function isQM() {
-      return signedIn() && (
+      return signedIn() && isActive() && (
         role() == 'Quarter Master'
         || roleKey() == 'qm'
         || roleKey() == 'quartermaster'
@@ -76,14 +80,17 @@ service cloud.firestore {
       );
     }
     function isUstad() {
-      return signedIn() && (
+      // isActive() included (C4 remainder): a deactivated Ustad must lose
+      // even read access to staff-gated collections.
+      return signedIn() && isActive() && (
         role() == 'Ustad'
         || roleKey() == 'ustad'
         || roleKey() == 'instructor'
       );
     }
     function isSO() {
-      return signedIn() && (
+      // isActive() included (C4 remainder): same as isUstad above.
+      return signedIn() && isActive() && (
         role() == 'Senior Officer / Inspector'
         || roleKey() == 'so'
         || roleKey() == 'senior officer'
@@ -93,7 +100,9 @@ service cloud.firestore {
       );
     }
     function isTrainee() {
-      return signedIn() && (
+      // isActive() included (C4 remainder): a deactivated trainee loses
+      // read access, including to their own doc.
+      return signedIn() && isActive() && (
         role() == 'Trainee'
         || roleKey() == 'trainee'
         || roleKey() == 'trainee senior'
@@ -113,11 +122,34 @@ service cloud.firestore {
     function canFinance() { return isActive() && (isCC() || isQM()); }
 
     function isDeveloper() {
-      return userDocExists() && userDoc().isDeveloper == true;
+      // Active developer/owner only (H2): a deactivated developer loses
+      // owner-console access too.
+      return userDocExists() && isActive() && userDoc().isDeveloper == true;
     }
     // CC or a marked developer test account
     function canUseDevSandbox() {
       return isCC() || isDeveloper();
+    }
+    // Finance readers (H3): CC / Quarter Master / Clerk only. Ustad and SO
+    // can NO LONGER read funds, vendors, bills or payments — they could
+    // before via isStaff(). Trainees never could.
+    function isFinanceReader() {
+      return isActive() && (isCC() || isQM() || isClerk());
+    }
+    // M1: a finance write must never carry a negative amount. Docs without
+    // an `amount` field (categories, custom items) pass via the default.
+    function financeAmountOk() {
+      return request.resource.data.get('amount', 0) is number
+        && request.resource.data.get('amount', 0) >= 0;
+    }
+    // M6 (best-effort): true when the linked customer is NOT suspended.
+    // Only usable when the doc carries a customerId; if the customer doc
+    // does not exist, the check passes (open) rather than erroring the
+    // whole rule — the limitation is documented at the companyBridges rule.
+    function customerNotSuspended(customerId) {
+      return customerId == ''
+        || !exists(/databases/$(database)/documents/customers/$(customerId))
+        || get(/databases/$(database)/documents/customers/$(customerId)).data.get('status', 'active') != 'suspended';
     }
 
     // ──────────────────────────────────────────────────────────────────
@@ -159,12 +191,17 @@ service cloud.firestore {
     // authorization fields — a user may NEVER grant themselves more batches
     // or change subscription ownership. Only the CC branch (which bypasses
     // this function) may set them via User Management.
+    // M3: email and isDevData are protected too — a user may not change
+    // their own email in Firestore (email change needs the re-auth flow)
+    // and may not tag their own profile as dev data.
     function protectedUserFieldsUnchanged() {
       return resource.data.role        == request.resource.data.role
           && (resource.data.isDeveloper == true) == (request.resource.data.isDeveloper == true)
           && (resource.data.isActive    == false) == (request.resource.data.isActive == false)
           && resource.data.get('assignedBatchIds', []) == request.resource.data.get('assignedBatchIds', [])
-          && resource.data.get('customerId', null) == request.resource.data.get('customerId', null);
+          && resource.data.get('customerId', null) == request.resource.data.get('customerId', null)
+          && resource.data.get('email', '') == request.resource.data.get('email', '')
+          && resource.data.get('isDevData', false) == request.resource.data.get('isDevData', false);
     }
 
     // ──────────────────────────────────────────────────────────────────
@@ -186,12 +223,22 @@ service cloud.firestore {
       // account may create its own Company Commander profile. The
       // config/firstRun marker only exists AFTER a successful wizard run,
       // so this path can never be re-used on a configured app.
-      // Otherwise, only CC may create new user profiles (User Management).
+      // H1 hardening (rules-only approximation — rules CANNOT count users,
+      // so "only the first CC" cannot be proven here): the creator must
+      // create their OWN doc (uid == doc id), with role CC, active, and
+      // never a developer. The real backstop is the `onUserCreatedGuard`
+      // Cloud Function, which deletes a second CC created while the
+      // first-run window is still open — best-effort, not a guarantee
+      // (see functions/index.js). Otherwise, only CC may create new user
+      // profiles (User Management).
       allow create: if
         (isCC() && canWriteDevData())
         ||
         (signedIn() && firstRunOpen()
-          && request.resource.data.role == 'Company Commander');
+          && request.auth.uid == userId
+          && request.resource.data.role == 'Company Commander'
+          && request.resource.data.get('isActive', true) != false
+          && request.resource.data.get('isDeveloper', false) == false);
 
       // CC may update any profile (role changes, activation, deactivation).
       // A user may update their OWN profile but NEVER the protected
@@ -225,15 +272,20 @@ service cloud.firestore {
 
     match /config/{docId} {
       allow read: if signedIn();
-      // activeBatch pointer is written by CC/Clerk batch lifecycle.
-      // The firstRun marker is written once by the setup wizard (allowed
-      // only while setup is still open).
-      allow write: if isCC() || isClerk()
-                   || (docId == 'firstRun' && signedIn() && firstRunOpen());
+      // M5: config write is active-CC ONLY — Clerk can no longer write it
+      // (previously CC-or-Clerk for ANY doc, so a Clerk could overwrite
+      // firstRun). The wizard writes config/firstRun AFTER creating its
+      // CC profile, so isCC() already holds there — first-run is NOT
+      // broken by removing the any-signed-in-user exemption (H1).
+      // Side effect, intended: a Clerk can no longer move the activeBatch
+      // pointer; only the CC can.
+      allow write: if isCC();
     }
 
     match /unitConfig/{docId} {
       allow read: if signedIn();
+      // M5: CC-only after first-run (already the rule); the firstRunOpen()
+      // branch exists only so the wizard can write the letterhead.
       allow write: if isCC() || (signedIn() && firstRunOpen());
     }
 
@@ -286,7 +338,13 @@ service cloud.firestore {
       // Creating a leave application: any active staff member may apply
       // (self-apply or clerk applying on behalf). A brand-new application
       // must start in 'pending' and must NOT carry approval fields.
+      // M2: the applicant must be the caller — applicantUid must equal the
+      // caller's uid. (Client follow-up required: the staff-leave form in
+      // the Ustad module must SET applicantUid to the caller's uid; until
+      // it does, leave creation is denied. That screen is outside the
+      // Firebase workstream — coordinator to confirm.)
       allow create: if isActive()
+        && request.resource.data.applicantUid == request.auth.uid
         && request.resource.data.status == 'pending'
         && request.resource.data.approvedBy == ''
         && request.resource.data.rejectionReason == ''
@@ -354,8 +412,16 @@ service cloud.firestore {
     // Trainee master records. Clerk/CC create & edit (registration,
     // documents, kit status). QM needs write for kit-issue updates.
     // Ustad has read-only access (view for training).
+    // H3: a Trainee may read ONLY the trainee doc whose `authUid` is their
+    // own Auth uid (plus list-queries scoped the same way) — never the
+    // whole roster. Staff keep roster read. Legacy trainee docs without
+    // authUid are staff-only until linked (see the backfill note in
+    // functions/staffProvisioning.mjs). Client follow-up: TraineeDashboard
+    // currently lists trainees by batchId — that query now permission-
+    // denies for Trainee-role users and must query where authUid == uid.
     match /trainees/{traineeId} {
-      allow read: if isTrainee() || (isStaff() && canReadDevData());
+      allow read: if (isStaff() && canReadDevData())
+        || (isTrainee() && resource.data.get('authUid', '') == request.auth.uid);
       allow create: if (canManage() || canFinance()) && canWriteDevData();
       allow update: if (canManage() || canFinance()) && canWriteDevData();
       allow delete: if isCC();
@@ -391,7 +457,8 @@ service cloud.firestore {
     }
     match /staff_activity_logs/{id} {
       allow read: if isStaff() && canReadDevData();
-      allow create: if isActive();
+      // M2: the log entry must claim its real author.
+      allow create: if isActive() && request.resource.data.createdBy == request.auth.uid;
       allow update, delete: if isCC();
     }
 
@@ -443,7 +510,8 @@ service cloud.firestore {
     }
     match /auditLogs/{id} {
       allow read: if isStaff() && canReadDevData();
-      allow create: if isActive();
+      // M2: the log entry must claim its real author.
+      allow create: if isActive() && request.resource.data.createdBy == request.auth.uid;
       allow update, delete: if isCC();
     }
     match /traineeAccounts/{id} {
@@ -475,33 +543,33 @@ service cloud.firestore {
     // (mess / training / general / company-assets funds, vendors,
     //  bills, transfers, recoveries, collections, expenses)
     // ──────────────────────────────────────────────────────────────────
-    match /mess_fund_expenses/{id}    { allow read: if isStaff() && canReadDevData(); allow write: if canFinance() && canWriteDevData(); }
-    match /mess_fund_collections/{id} { allow read: if isStaff() && canReadDevData(); allow write: if canFinance() && canWriteDevData(); }
-    match /mess_custom_categories/{id} { allow read: if isStaff(); allow write: if canFinance() && canWriteDevData(); }
-    match /mess_boys/{id}             { allow read: if isStaff(); allow write: if canFinance() && canWriteDevData(); }
-    match /mess_boy_salaries/{id}     { allow read: if isStaff(); allow write: if canFinance() && canWriteDevData(); }
+    match /mess_fund_expenses/{id}    { allow read: if isFinanceReader() && canReadDevData(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
+    match /mess_fund_collections/{id} { allow read: if isFinanceReader() && canReadDevData(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
+    match /mess_custom_categories/{id} { allow read: if isFinanceReader(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
+    match /mess_boys/{id}             { allow read: if isFinanceReader(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
+    match /mess_boy_salaries/{id}     { allow read: if isFinanceReader(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
 
-    match /training_fund_expenses/{id}    { allow read: if isStaff() && canReadDevData(); allow write: if canFinance() && canWriteDevData(); }
-    match /training_fund_collections/{id} { allow read: if isStaff() && canReadDevData(); allow write: if canFinance() && canWriteDevData(); }
-    match /training_fund_recoveries/{id}  { allow read: if isStaff() && canReadDevData(); allow write: if canFinance() && canWriteDevData(); }
-    match /training_custom_items/{id}     { allow read: if isStaff(); allow write: if canFinance() && canWriteDevData(); }
+    match /training_fund_expenses/{id}    { allow read: if isFinanceReader() && canReadDevData(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
+    match /training_fund_collections/{id} { allow read: if isFinanceReader() && canReadDevData(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
+    match /training_fund_recoveries/{id}  { allow read: if isFinanceReader() && canReadDevData(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
+    match /training_custom_items/{id}     { allow read: if isFinanceReader(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
 
-    match /general_fund_expenses/{id}    { allow read: if isStaff(); allow write: if canFinance() && canWriteDevData(); }
-    match /general_fund_collections/{id} { allow read: if isStaff(); allow write: if canFinance() && canWriteDevData(); }
+    match /general_fund_expenses/{id}    { allow read: if isFinanceReader(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
+    match /general_fund_collections/{id} { allow read: if isFinanceReader(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
 
-    match /company_assets_expenses/{id}      { allow read: if isStaff() && canReadDevData(); allow write: if canFinance() && canWriteDevData(); }
-    match /company_assets_collections/{id}   { allow read: if isStaff(); allow write: if canFinance() && canWriteDevData(); }
-    match /company_assets_custom_items/{id}  { allow read: if isStaff(); allow write: if canFinance() && canWriteDevData(); }
+    match /company_assets_expenses/{id}      { allow read: if isFinanceReader() && canReadDevData(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
+    match /company_assets_collections/{id}   { allow read: if isFinanceReader(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
+    match /company_assets_custom_items/{id}  { allow read: if isFinanceReader(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
 
-    match /vendors/{id}         { allow read: if isStaff(); allow write: if canFinance() && canWriteDevData(); }
-    match /vendor_entries/{id}  { allow read: if isStaff() && canReadDevData(); allow write: if canFinance() && canWriteDevData(); }
-    match /vendor_payments/{id} { allow read: if isStaff(); allow write: if canFinance() && canWriteDevData(); }
-    match /bills/{id}           { allow read: if isStaff(); allow write: if canFinance() && canWriteDevData(); }
+    match /vendors/{id}         { allow read: if isFinanceReader(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
+    match /vendor_entries/{id}  { allow read: if isFinanceReader() && canReadDevData(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
+    match /vendor_payments/{id} { allow read: if isFinanceReader(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
+    match /bills/{id}           { allow read: if isFinanceReader(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
 
-    match /fund_transfers/{id}  { allow read: if isStaff(); allow write: if canFinance() && canWriteDevData(); }
-    match /collections/{id}     { allow read: if isStaff(); allow write: if canFinance() && canWriteDevData(); }
-    match /expenses/{id}        { allow read: if isStaff(); allow write: if canFinance() && canWriteDevData(); }
-    match /recoveries/{id}      { allow read: if isStaff(); allow write: if canFinance() && canWriteDevData(); }
+    match /fund_transfers/{id}  { allow read: if isFinanceReader(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
+    match /collections/{id}     { allow read: if isFinanceReader(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
+    match /expenses/{id}        { allow read: if isFinanceReader(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
+    match /recoveries/{id}      { allow read: if isFinanceReader(); allow write: if canFinance() && canWriteDevData() && financeAmountOk(); }
 
     // ──────────────────────────────────────────────────────────────────
     // INVENTORY
@@ -541,47 +609,86 @@ service cloud.firestore {
     match /activity_logs/{id} {
       allow read: if isStaff() && canReadDevData();
       // Any active staff member may log an action they performed.
-      allow create: if isActive();
+      // M2: the log entry must claim its real author.
+      allow create: if isActive() && request.resource.data.createdBy == request.auth.uid;
       allow update, delete: if isCC();
     }
 
     // ──────────────────────────────────────────────────────────────────
     // SUBSCRIPTION / LICENSING  (master F-Coy owner tooling)
     // ──────────────────────────────────────────────────────────────────
-    // The subscription STATE document is readable by everyone (the app
-    // shows a read-only license chip) but WRITABLE ONLY by CC.
-    // No secret owner key is stored in plaintext; the owner renewal flow
-    // verifies a salted hash (ownerKeyHash) that is not client-readable.
+    // C1 — SERVER-SIDE ONLY. `subscription/current` is written EXCLUSIVELY
+    // by the `manageSubscription` Cloud Function (Admin SDK bypasses
+    // rules); direct client writes are DENIED for everyone, including CC.
+    // Reads are active staff + developer only — Trainees and deactivated
+    // users cannot read it. The status the client shows comes from this
+    // server-written doc (see SubscriptionContext / SubscriptionGate).
+    // First-run is NOT blocked: the wizard calls `manageSubscription`
+    // (actions initPending / activate) instead of writing directly, and
+    // the first-run CC passes the function's active-CC check.
+    // C2 — the owner-key hash/salt live in the SEPARATE doc
+    // `subscription/ownerKey`, readable only by an active CC or a
+    // developer, writable only server-side (except the first-run window,
+    // where the wizard stores it via `manageSubscription` action
+    // setOwnerKey). The old comment claiming the hash "is not
+    // client-readable" was FALSE — `subscription/*` used to be readable by
+    // every signed-in user. It is fixed by this split, not by the comment.
     match /subscription/{docId} {
-      // Login-time listener (SubscriptionContext). Do not require isStaff()
-      // or the green spinner never ends when role bootstrap is still loading.
-      allow read: if signedIn();
-      allow write: if isCC()
-        || (signedIn() && firstRunOpen());
+      // 'current': server-written status, active staff + developer read.
+      // 'ownerKey': hash record, active CC + developer read only.
+      allow read: if docId == 'current'
+        && (isStaff() || isDeveloper())
+        || docId == 'ownerKey'
+        && ((isCC() && isActive()) || isDeveloper());
+      // No direct client writes to any subscription doc. The function
+      // writes via Admin SDK. (First-run uses the function too.)
+      allow write: if false;
     }
     match /subscriptionHistory/{id} {
       allow read: if isStaff();
-      allow create: if isCC()
-        || (signedIn() && firstRunOpen());
+      // Server (manageSubscription) writes history via Admin SDK. Client
+      // history writes remain for the CC/developer ledger flows only, and
+      // never with a negative amount.
+      allow create: if (isCC() || isDeveloper())
+        && request.resource.data.get('amount', 0) is number
+        && request.resource.data.get('amount', 0) >= 0;
       allow update, delete: if isCC();
     }
     match /subscriptionPlans/{id} {
       allow read: if isStaff();
+      // M1: plan price/duration validated — a plan cannot be priced
+      // negative or given an off-catalogue duration by a client write.
       allow write: if isCC()
-        || (signedIn() && firstRunOpen());
+        && request.resource.data.price is number
+        && request.resource.data.price >= 0
+        && request.resource.data.durationMonths in [1, 3, 12];
     }
-    // Master-app bridge records (cross-customer). Only CC of the master
-    // deployment touches these. apiKey fields live here and are NOT
-    // exposed to regular company users.
+    // Master-app bridge records (cross-customer). H2: ONLY an active
+    // developer/owner may read or write these — a non-developer CC in the
+    // master project can NO LONGER read any customer's bridge record
+    // (projectId/apiKey/authDomain/appId/syncEmail/syncSecret), which is
+    // effectively full access to that company. MIGRATION IMPACT (intended):
+    // existing non-developer CCs in the master project lose the owner
+    // console entirely; they already see a locked panel in the UI.
+    // REMAINING: the bridge credentials still live in Firestore (customers
+    // doc `bridge` field) instead of Secret Manager — moving them needs a
+    // Sunil decision (deploy script + bridge client both read them).
     match /customers/{id} {
-      allow read, write: if isCC();
+      allow read, write: if isDeveloper();
     }
     match /customerSubscriptions/{id} {
-      allow read: if isStaff();
-      allow write: if isCC();
+      allow read, write: if isDeveloper();
     }
     match /companyBridges/{id} {
-      allow read, write: if isCC();
+      // M6 (best-effort): a bridge whose linked customer is suspended
+      // cannot be read. LIMITATION: companyBridges docs in code carry no
+      // customerId today (bridge creds live on the customers doc instead),
+      // so customerNotSuspended('') passes open — the check only bites
+      // once bridge docs carry customerId. The get() itself is limited to
+      // one extra document read per evaluation.
+      allow read: if isDeveloper()
+        && customerNotSuspended(resource.data.get('customerId', ''));
+      allow write: if isDeveloper();
     }
 
     // ──────────────────────────────────────────────────────────────────
@@ -731,6 +838,43 @@ service cloud.firestore {
             && resource.data.createdBy == request.auth.uid
             && resource.data.status in ['open', 'rework']
             && (!resourceIsDev() || canUseDevSandbox()));
+    }
+
+    // ──────────────────────────────────────────────────────────────────
+    // H12 — COLLECTIONS THAT HAD NO RULE (default-deny, silent failures)
+    // ──────────────────────────────────────────────────────────────────
+    // devTools: written by devPractice.api.ts
+    //   setDoc(doc(db,'devTools','practiceSession')) — developer + active
+    //   CC only, read and write.
+    match /devTools/{docId} {
+      allow read, write: if isDeveloper() || isCC();
+    }
+
+    // fcm_tokens: written by fcm.service.ts
+    //   setDoc(doc(db,'fcm_tokens',uid), { token, uid, ... }) — a user may
+    //   only write/read/delete their OWN token doc (doc id == auth uid,
+    //   and the stored uid field must match). Delete-on-sign-out uses the
+    //   same owner-only delete.
+    match /fcm_tokens/{tokenId} {
+      allow read: if signedIn() && request.auth.uid == tokenId;
+      allow create, update: if signedIn() && request.auth.uid == tokenId
+        && request.resource.data.uid == request.auth.uid;
+      allow delete: if signedIn() && request.auth.uid == tokenId;
+    }
+
+    // notifications: listed in devPractice/masterSeed collection lists but
+    // NO client code writes to it today (useNotifications builds its list
+    // in memory from staff_leave/staff_duty/etc.). Rules are written for
+    // the intended shape so a future writer does not silently fail:
+    // active staff read their OWN notifications (targetUid/userId == uid,
+    // defaulting to own when the field is absent), CC reads all and is
+    // the only writer.
+    match /notifications/{id} {
+      allow read: if isCC()
+        || (isStaff()
+            && resource.data.get('targetUid', request.auth.uid) == request.auth.uid
+            && resource.data.get('userId', request.auth.uid) == request.auth.uid);
+      allow write: if isCC();
     }
 
     // ──────────────────────────────────────────────────────────────────

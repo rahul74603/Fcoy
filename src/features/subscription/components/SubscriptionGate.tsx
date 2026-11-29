@@ -2,14 +2,20 @@
 //
 // Rules (owner ka kanun):
 //   - status 'active' / 'expiring' / 'grace'  → app chalti hai (grace me banner chillata hai)
-//   - status 'none' (kabhi plan bana hi nahi)  → FULL LOCK
-//   - status 'expired' (grace bhi nikal gayi)  → FULL LOCK
+//   - status 'none' (kabhi plan bana hi nahi)  → FULL LOCK (CC only, neeche dekho)
+//   - status 'expired' (grace bhi nikal gayi)  → FULL LOCK (CC only)
 //   - Developer account (TEST-77) → KABHI lock nahi (sandbox bypass)
 //
-// Lock screen me embedded OwnerRenewPanel — payment ke baad owner key se
-// yahin se renew ho jata hai (koi alag login nahi chahiye).
-// NOTE: Ye client-side gate hai — asli enforcement Firestore rules hardening
-// ke saath aayegi (customer handover se pehle pending task).
+// C1: ye gate `subscription/current` ka SERVER-WRITTEN status padhta hai —
+// client khud status/plan nahi likh sakta (rules direct write deny karte
+// hain; sirf `manageSubscription` Cloud Function likhta hai). Gate
+// client-side hi hai — asli enforcement Firestore rules + function hain.
+// Lock SIRF non-developer Company Commander ko lagta hai: Trainee/Clerk/
+// QM/Ustad ka `subscription/current` read rules se denied hai (state
+// 'none' dikhega), isliye unhe gate lock nahi karta — unka data rules se
+// protected hai, lock screen se nahi. First-run setup gate se pehle chalta
+// hai (wizard route gate ke bahar hai), isliye subscription kabhi first-run
+// ko block nahi karta.
 import React from 'react';
 import { Lock, ShieldAlert, BadgeIndianRupee, CalendarClock } from 'lucide-react';
 import { useAuth } from '../../../contexts/AuthContext';
@@ -43,7 +49,12 @@ const SubscriptionGate: React.FC<{ children: React.ReactNode }> = ({ children })
     );
   }
 
-  const locked = state.status === 'none' || state.status === 'expired';
+  // 🔒 Lock SIRF non-developer Company Commander ko: baaki roles ka
+  // subscription read rules se denied hai (state 'none' aayega) aur unhe
+  // lock karna galat hoga — unka data Firestore rules protect karte hain.
+  const roleKey = String((user as { role?: string }).role ?? '').trim().toLowerCase();
+  const isCommander = roleKey === 'company commander' || roleKey === 'cc' || roleKey === 'commander';
+  const locked = isCommander && (state.status === 'none' || state.status === 'expired');
   if (!locked) return <>{children}</>;
 
   const endedOn = subscription

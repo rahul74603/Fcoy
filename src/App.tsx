@@ -21,6 +21,23 @@ import { SubscriptionScreen } from './features/subscription/SubscriptionScreen';
 import { DevPracticeScreen } from './features/developer/DevPracticeScreen';
 import { CompanyMonitorScreen } from './features/developer/CompanyMonitorScreen';
 import { SUBSCRIPTION_ENABLED } from './features/subscription/subscription.config';
+import {
+  ALL_ROLES, QM_ROLES, CLERK_ROLES, WELFARE_ROLES, STAFF_MANAGE_ROLES,
+  STAFF_VIEW_ROLES, USTAD_ROLES, SO_ROLES, SO_INSPECTIONS_ROLES, COMMANDER_ONLY_ROLES,
+  TRAINEE_ROLES,
+} from './config/permissions';
+// M13: a small explained-disabled screen for subscription-gated routes when
+// the subscription flag is off (replaces the old redirect-to-/login).
+const SubscriptionDisabled = () => (
+  <div className="flex h-screen w-screen flex-col items-center justify-center bg-slate-100 px-6 text-center">
+    <h1 className="text-xl font-black uppercase tracking-widest text-military-900">Subscription module disabled</h1>
+    <p className="mt-2 max-w-md text-sm font-semibold text-slate-500">
+      Subscription &amp; company monitoring are switched off for this deployment
+      (VITE_SUBSCRIPTION_ENABLED is not &apos;true&apos;). Ask the Company Commander
+      to enable the subscription module — you have not been signed out.
+    </p>
+  </div>
+);
 
 // --- Dashboards ---
 import { CompanyCommanderDashboard } from './features/dashboard/CompanyCommanderDashboard';
@@ -95,20 +112,7 @@ import {
 import { TraineeDashboard } from './features/traineeModule/screens/TraineeDashboard';
 import { TraineeManagementScreen } from './features/traineeModule/screens/TraineeManagementScreen';
 
-// ─────────────────────────────────────────────
-// ROLE GROUPS
-// ─────────────────────────────────────────────
-const ALL_ROLES   = ['Company Commander', 'Quarter Master', 'Clerk', 'Ustad'];
-const QM_ROLES    = ['Company Commander', 'Quarter Master'];
-const CLERK_ROLES = ['Company Commander', 'Clerk'];
-const WELFARE_ROLES = ['Company Commander', 'Clerk', 'Quarter Master'];
-const STAFF_MANAGE_ROLES = ['Company Commander', 'Clerk'];
-const STAFF_VIEW_ROLES   = ['Company Commander', 'Clerk', 'Ustad'];
-const SO_ROLES           = ['Company Commander', 'Senior Officer / Inspector'];
-const SO_INSPECTIONS_ROLES = [
-  'Company Commander', 'Senior Officer / Inspector',
-  'Clerk', 'Quarter Master', 'Ustad',
-];
+// M12: role groups now live in src/config/permissions.ts (single source).
 
 function App() {
   return (
@@ -130,22 +134,22 @@ function App() {
               <Route path="/discipline-register" element={<ProtectedRoute allowedRoles={STAFF_MANAGE_ROLES}><EnterpriseLayout><DisciplineRegisterScreen /></EnterpriseLayout></ProtectedRoute>} />
               <Route path="/movement-register" element={<ProtectedRoute allowedRoles={STAFF_MANAGE_ROLES}><EnterpriseLayout><MovementRegisterScreen /></EnterpriseLayout></ProtectedRoute>} />
               <Route path="/leave-management" element={<ProtectedRoute allowedRoles={STAFF_MANAGE_ROLES}><EnterpriseLayout><LeaveManagementScreen /></EnterpriseLayout></ProtectedRoute>} />
-              <Route path="/mismatch-dashboard" element={<ProtectedRoute allowedRoles={['Company Commander']}><EnterpriseLayout><MismatchDashboardScreen /></EnterpriseLayout></ProtectedRoute>} />
+              <Route path="/mismatch-dashboard" element={<ProtectedRoute allowedRoles={COMMANDER_ONLY_ROLES}><EnterpriseLayout><MismatchDashboardScreen /></EnterpriseLayout></ProtectedRoute>} />
               <Route path="/period-attendance" element={<ProtectedRoute allowedRoles={STAFF_MANAGE_ROLES}><EnterpriseLayout><PeriodAttendanceScreen /></EnterpriseLayout></ProtectedRoute>} />
               <Route path="/syllabus-tracking" element={<ProtectedRoute allowedRoles={STAFF_MANAGE_ROLES}><EnterpriseLayout><SyllabusTrackingScreen /></EnterpriseLayout></ProtectedRoute>} />
               <Route path="/final-board" element={<ProtectedRoute allowedRoles={STAFF_MANAGE_ROLES}><EnterpriseLayout><FinalBoardScreen /></EnterpriseLayout></ProtectedRoute>} />
               <Route path="/clearance" element={<ProtectedRoute allowedRoles={STAFF_MANAGE_ROLES}><EnterpriseLayout><ClearanceScreen /></EnterpriseLayout></ProtectedRoute>} />
               <Route path="/joining-workflow" element={<ProtectedRoute allowedRoles={STAFF_MANAGE_ROLES}><EnterpriseLayout><JoiningWorkflowScreen /></EnterpriseLayout></ProtectedRoute>} />
               <Route path="/training-sessions" element={<ProtectedRoute allowedRoles={STAFF_MANAGE_ROLES}><EnterpriseLayout><SessionLogScreen /></EnterpriseLayout></ProtectedRoute>} />
-              <Route path="/audit-log" element={<ProtectedRoute allowedRoles={['Company Commander']}><EnterpriseLayout><AuditLogScreen /></EnterpriseLayout></ProtectedRoute>} />
+              <Route path="/audit-log" element={<ProtectedRoute allowedRoles={COMMANDER_ONLY_ROLES}><EnterpriseLayout><AuditLogScreen /></EnterpriseLayout></ProtectedRoute>} />
 
               {/* ════════════════════════════════
                   DASHBOARDS
               ════════════════════════════════ */}
-              <Route path="/commander" element={<ProtectedRoute allowedRoles={['Company Commander']}><EnterpriseLayout><CompanyCommanderDashboard /></EnterpriseLayout></ProtectedRoute>} />
+              <Route path="/commander" element={<ProtectedRoute allowedRoles={COMMANDER_ONLY_ROLES}><EnterpriseLayout><CompanyCommanderDashboard /></EnterpriseLayout></ProtectedRoute>} />
               <Route path="/quartermaster" element={<ProtectedRoute allowedRoles={QM_ROLES}><EnterpriseLayout><QuarterMasterDashboard /></EnterpriseLayout></ProtectedRoute>} />
               <Route path="/clerk" element={<ProtectedRoute allowedRoles={CLERK_ROLES}><EnterpriseLayout><ClerkDashboard /></EnterpriseLayout></ProtectedRoute>} />
-              <Route path="/ustad" element={<ProtectedRoute allowedRoles={['Company Commander', 'Ustad']}><EnterpriseLayout><UstadDashboard /></EnterpriseLayout></ProtectedRoute>} />
+              <Route path="/ustad" element={<ProtectedRoute allowedRoles={USTAD_ROLES}><EnterpriseLayout><UstadDashboard /></EnterpriseLayout></ProtectedRoute>} />
 
               {/* ════════════════════════════════
                   BATCH MANAGEMENT
@@ -208,8 +212,8 @@ function App() {
               {/* ════════════════════════════════
                   AI AGENT
               ════════════════════════════════ */}
-              <Route path="/ai-agent" element={<ProtectedRoute allowedRoles={['Company Commander']}><EnterpriseLayout><AIAgentScreen /></EnterpriseLayout></ProtectedRoute>} />
-              <Route path="/schema-generator" element={<ProtectedRoute allowedRoles={['Company Commander']}><EnterpriseLayout><AIAgentScreen /></EnterpriseLayout></ProtectedRoute>} />
+              <Route path="/ai-agent" element={<ProtectedRoute allowedRoles={COMMANDER_ONLY_ROLES}><EnterpriseLayout><AIAgentScreen /></EnterpriseLayout></ProtectedRoute>} />
+              <Route path="/schema-generator" element={<Navigate to="/ai-agent" replace />} /> {/* M13: was a misleading alias rendering AIAgentScreen under a wrong name; now redirects to the real /ai-agent route */}
 
               {/* ════════════════════════════════
                   STAFF MANAGEMENT MODULE
@@ -227,20 +231,20 @@ function App() {
               {/* ════════════════════════════════
                   SYSTEM ROUTES (CC Only)
               ════════════════════════════════ */}
-              <Route path="/subscription" element={SUBSCRIPTION_ENABLED ? (<ProtectedRoute allowedRoles={['Company Commander']}><EnterpriseLayout><SubscriptionScreen /></EnterpriseLayout></ProtectedRoute>) : (<Navigate to="/login" replace />)} />
-              <Route path="/company-monitor" element={SUBSCRIPTION_ENABLED ? (<ProtectedRoute allowedRoles={['Company Commander']}><EnterpriseLayout><CompanyMonitorScreen /></EnterpriseLayout></ProtectedRoute>) : (<Navigate to="/login" replace />)} />
-              <Route path="/settings" element={<ProtectedRoute allowedRoles={['Company Commander']}><EnterpriseLayout><SettingsScreen /></EnterpriseLayout></ProtectedRoute>} />
-              <Route path="/users" element={<ProtectedRoute allowedRoles={['Company Commander']}><EnterpriseLayout><UserManagementPage /></EnterpriseLayout></ProtectedRoute>} />
+              <Route path="/subscription" element={SUBSCRIPTION_ENABLED ? (<ProtectedRoute allowedRoles={COMMANDER_ONLY_ROLES}><EnterpriseLayout><SubscriptionScreen /></EnterpriseLayout></ProtectedRoute>) : (<SubscriptionDisabled />)} />
+              <Route path="/company-monitor" element={SUBSCRIPTION_ENABLED ? (<ProtectedRoute allowedRoles={COMMANDER_ONLY_ROLES}><EnterpriseLayout><CompanyMonitorScreen /></EnterpriseLayout></ProtectedRoute>) : (<SubscriptionDisabled />)} />
+              <Route path="/settings" element={<ProtectedRoute allowedRoles={COMMANDER_ONLY_ROLES}><EnterpriseLayout><SettingsScreen /></EnterpriseLayout></ProtectedRoute>} />
+              <Route path="/users" element={<ProtectedRoute allowedRoles={COMMANDER_ONLY_ROLES}><EnterpriseLayout><UserManagementPage /></EnterpriseLayout></ProtectedRoute>} />
 
               {/* ════════════════════════════════
                   DEVELOPER PRACTICE (CC only)
               ════════════════════════════════ */}
-              <Route path="/dev-practice" element={<ProtectedRoute><EnterpriseLayout><DevPracticeScreen /></EnterpriseLayout></ProtectedRoute>} />
+              <Route path="/dev-practice" element={<ProtectedRoute allowedRoles={COMMANDER_ONLY_ROLES} allowDeveloper><EnterpriseLayout><DevPracticeScreen /></EnterpriseLayout></ProtectedRoute>} /> {/* M13: CC + developer accounts (in-screen gate is isDeveloper) */}
 
               {/* ════════════════════════════════
                   TRAINEE MODULE
               ════════════════════════════════ */}
-              <Route path="/trainee-dashboard" element={<ProtectedRoute><TraineeDashboard /></ProtectedRoute>} />
+              <Route path="/trainee-dashboard" element={<ProtectedRoute allowedRoles={TRAINEE_ROLES}><TraineeDashboard /></ProtectedRoute>} />
               <Route path="/trainee-management" element={<ProtectedRoute allowedRoles={STAFF_MANAGE_ROLES}><EnterpriseLayout><TraineeManagementScreen /></EnterpriseLayout></ProtectedRoute>} />
 
               {/* ── 404 Fallback ── */}

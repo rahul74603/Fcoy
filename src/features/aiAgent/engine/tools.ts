@@ -33,6 +33,7 @@ import {
 import { getTrainee360 } from './trainee360';
 import { getTrainingScheduleFor, getAttendanceSummary } from './opsData';
 import { getFinanceSummary, getFundBalance } from './financeData';
+import { redactPII } from './redact';
 import {
   createTrainees as bizCreateTrainees,
   assignChest as bizAssignChest,
@@ -63,6 +64,31 @@ export interface ToolContext {
 
 /** Mark a write as needing explicit user confirmation. */
 const NEEDS_CONFIRM = 'CONFIRMATION_REQUIRED';
+
+/** Confirmation gate for the generic write tools (C5): the model must
+ * echo the token the previous turn issued. The `!args.confirmToken ||`
+ * guard is load-bearing — without it, a first call with both tokens
+ * undefined (undefined !== undefined === false) would silently skip
+ * confirmation entirely (the old add_record finance bypass). */
+function confirmGate(
+  args: any,
+  ctx: ToolContext,
+  action: string,
+  preview: any,
+  tokenPrefix: string,
+): ToolResult | null {
+  if (!args.confirmToken || args.confirmToken !== ctx.confirmToken) {
+    const token = `${tokenPrefix}-${Date.now()}`;
+    return {
+      ok: false,
+      data: { needsConfirmation: true, confirmToken: token, action, preview },
+      summary:
+        `${NEEDS_CONFIRM}: ${action} — ye data badlega. Preview upar hai. ` +
+        `Sahi hai to "haan confirm" likhein, phir confirmToken="${token}" ke saath dobara bhejo.`,
+    };
+  }
+  return null;
+}
 
 // ─────────────────────────────────────────────
 // ROLE AUTHORIZATION (defense in depth — the real enforcement is in
@@ -303,6 +329,7 @@ export const TOOL_SCHEMAS = [
         properties: {
           collection: { type: 'string', enum: ALL_COLLECTION_NAMES },
           data: { type: 'object', description: 'field:value pairs' },
+          confirmToken: { type: 'string', description: 'echo the token from the confirmation response (finance writes)' },
         },
         required: ['collection', 'data'],
       },
@@ -320,6 +347,7 @@ export const TOOL_SCHEMAS = [
           collection: { type: 'string', enum: ALL_COLLECTION_NAMES },
           docId: { type: 'string', description: 'document id' },
           updates: { type: 'object', description: 'field:value pairs to change' },
+          confirmToken: { type: 'string', description: 'echo the token from the confirmation response' },
         },
         required: ['collection', 'docId', 'updates'],
       },
@@ -337,6 +365,7 @@ export const TOOL_SCHEMAS = [
         properties: {
           collection: { type: 'string', enum: ALL_COLLECTION_NAMES },
           docId: { type: 'string' },
+          confirmToken: { type: 'string', description: 'echo the token from the confirmation response' },
         },
         required: ['collection', 'docId'],
       },
@@ -364,6 +393,7 @@ export const TOOL_SCHEMAS = [
         properties: {
           chestNo: { type: 'string' },
           updates: { type: 'object', description: 'field:value pairs' },
+          confirmToken: { type: 'string', description: 'echo the token from the confirmation response' },
         },
         required: ['chestNo','updates'],
       },
@@ -680,7 +710,7 @@ export async function executeTool(
 
       // ─────────── QUERY ───────────
       case 'query_data': {
-        const r = await runQuery(args as QuerySpec);
+        const r = await runQuery({ ...(args as QuerySpec), agentCtx: ctx.agentCtx });
         let summary = `${r.collection}: ${r.totalMatched} records mile`;
         if (r.aggregate) summary += ` | ${r.aggregate.fn}(${r.aggregate.field}) = ${r.aggregate.value}`;
         if (r.groups)    summary += ` | ${r.groups.length} groups`;
@@ -690,7 +720,7 @@ export async function executeTool(
 
       // ─────────── JOIN ───────────
       case 'join_data': {
-        const r = await runJoin(args as JoinSpec);
+        const r = await runJoin({ ...(args as JoinSpec), left: { ...(args as JoinSpec).left, agentCtx: ctx.agentCtx } });
         return {
           ok: true, data: r,
           summary: `Join: ${r.totalMatched} matched. ${r.note ?? ''}`,
@@ -699,7 +729,7 @@ export async function executeTool(
 
       // ─────────── FIND ───────────
       case 'find_entity': {
-        const results = await findEntity(args.term, args.collections);
+        const results = await findEntity(args.term, args.collections, ctx.agentCtx);
         const total = results.reduce((s, r) => s + r.totalMatched, 0);
         return {
           ok: true,
@@ -746,6 +776,7 @@ export async function executeTool(
           groupBy: args.field,
           limit: 1,
           useActiveBatch: false,
+          agentCtx: ctx.agentCtx,
         });
         const groups = (r.groups ?? []).slice(0, 40);
         return {
@@ -794,11 +825,14 @@ export async function executeTool(
           return { ok: false, data: null, summary: 'Write permission nahi hai (read-only role).' };
         }
         // Finance write ops are impactful → require explicit confirmation.
+        // NOTE: the !args.confirmToken guard matters — without it, a first
+        // call with both tokens undefined (undefined !== undefined === false)
+        // would silently skip confirmation entirely.
         if (ctx.agentCtx && canWriteCollection(ctx.agentCtx, String(args.collection))?.ok &&
             ['expenses', 'collections', 'vendor_payments', 'fund_transfers',
              'mess_fund_expenses', 'training_fund_expenses', 'general_fund_expenses',
              'company_assets_expenses', 'recoveries'].includes(String(args.collection)) &&
-            args.confirmToken !== ctx.confirmToken) {
+            (!args.confirmToken || args.confirmToken !== ctx.confirmToken)) {
           const token = `add-${Date.now()}`;
           return {
             ok: false,
@@ -878,6 +912,13 @@ export async function executeTool(
                    summary: `${def.name} me id "${args.docId}" nahi mila. Pehle query_data se sahi id lo.` };
         }
 
+        // C5 confirmation gate (was missing — updates executed with no
+        // confirmation at all). Preview shows before/after, redacted.
+        const gate = confirmGate(args, ctx, `update_record ${def.name}/${args.docId}`,
+          { collection: def.name, docId: args.docId, before: redactPII(snap.data() as any), updates: args.updates },
+          'upd');
+        if (gate) return gate;
+
         await updateDoc(ref, {
           ...args.updates,
           updatedAt: serverTimestamp(),
@@ -922,12 +963,19 @@ export async function executeTool(
         }
         const before = snap.data() as any;
 
+        // C5 confirmation gate (was missing — deletes executed with no
+        // confirmation at all, CC-only or not). Preview is redacted.
+        const gate = confirmGate(args, ctx, `delete_record ${def.name}/${args.docId}`,
+          { collection: def.name, docId: args.docId, was: redactPII(before) },
+          'del');
+        if (gate) return gate;
+
         await deleteDoc(ref);
         clearQueryCache(); clearStockCache();
 
         return {
           ok: true,
-          data: { deleted: args.docId, collection: def.name, was: before },
+          data: { deleted: args.docId, collection: def.name, was: redactPII(before) },
           summary: `DELETED ${def.name}/${args.docId} ` +
                    `(${before?.name ?? before?.itemName ?? before?.traineeName ?? 'record'})`,
         };
@@ -968,6 +1016,7 @@ export async function executeTool(
           collection: 'trainees',
           filters: [{ field: 'chestNo', op: 'eq', value: String(args.chestNo) }],
           limit: 1, useActiveBatch: true, select: undefined,
+          agentCtx: ctx.agentCtx,
         });
         if (!found.rows.length) {
           return { ok: false, data: null, summary: `Chest #${args.chestNo} nahi mila` };
@@ -985,6 +1034,12 @@ export async function executeTool(
             summary: `SURAKSHA: kit issue fields (${forbiddenHit.join(', ')}) sirf Inventory Issue screen ke atomic transaction se badle ja sakte hain — AI se nahi.`,
           };
         }
+        // C5 confirmation gate (was missing — trainee updates executed
+        // with no confirmation at all).
+        const gate = confirmGate(args, ctx, `update_trainee Chest #${args.chestNo}`,
+          { chestNo: args.chestNo, name: target.name ?? '', updates: args.updates },
+          'updtr');
+        if (gate) return gate;
         await updateDoc(doc(db, 'trainees', target.id), {
           ...args.updates,
           updatedAt: serverTimestamp(),

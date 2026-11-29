@@ -1,8 +1,18 @@
 # PROJECT_STATUS.md
 
+> **⚠️ CORRECTION NOTE — 2026-11-29 audit:** most of this file describes the
+> project as it was in early development and is now stale. Phase 1–10
+> registers, the Clerk/QM/Commander modules listed below as "Pending", and
+> the collections listed as "Planned" all exist and are routed in
+> `src/App.tsx` (61 routes). The live version is `v2.6.0 · RelID Relegation`
+> (Sidebar), not `v0.1 Alpha`. The file is kept for history; see
+> `~/workspace/projects/Fcoy-analysis/ANALYSIS.md` (Nov 2026 audit) for the
+> current state. Only the sections marked "Corrected 2026-11-29" below were
+> updated; the rest is the original stale text.
+
 # BSF TRAINING COMMAND ERP
 
-Last Updated: 2026
+Last Updated: 2026 (stale — see correction note above)
 
 ---
 
@@ -10,13 +20,16 @@ Last Updated: 2026
 
 Current Phase:
 
-Phase 1
+Phase 1–10 (registers built and routed — see correction note; the "Phase 1
+IN PROGRESS" status below is stale)
 
 Core System Development
 
 Status:
 
-IN PROGRESS
+BUILT — see correction note (remaining known gaps per the 2026-11-29 audit:
+Ustad dashboard is still a placeholder; subscription enforcement is
+client-side only; backup system is dead code)
 
 ---
 
@@ -136,23 +149,24 @@ Ustad
 
 Status:
 
-IN PROGRESS
+COMPLETED (Corrected 2026-11-29 — the "Pending" items below all exist and
+are routed in `src/App.tsx`)
 
-Pending:
+Completed:
 
-Batch Creation
+Batch Creation (`/batches`)
 
-Trainee CRUD
+Trainee CRUD (`/trainee-management`, `/profile`)
 
-Document Verification
+Document Verification (`/documents`)
 
-Weekly Program
+Weekly Program (`/weekly-program`)
 
-Hospital Records
+Hospital Records (`/medical-register`)
 
-Leave Records
+Leave Records (`/leave-management`, `/staff-leave`)
 
-Detailed Ustad Records
+Detailed Ustad Records (staff module, `/staff` and related routes)
 
 ---
 
@@ -160,7 +174,8 @@ Detailed Ustad Records
 
 Status:
 
-IN PROGRESS
+COMPLETED (Corrected 2026-11-29 — the "Pending" items below all exist and
+are routed in `src/App.tsx`)
 
 Completed:
 
@@ -168,21 +183,19 @@ Item Master Basic
 
 Inventory List Basic
 
-Pending:
+Inventory Transactions (`/inventory`)
 
-Inventory Transactions
+Issue Records (`/issue-kit`)
 
-Issue Records
+Recovery System (fund screens)
 
-Recovery System
+Expense System (fund screens)
 
-Expense System
+Fund System (4 funds: Mess / Training / General / Company Assets)
 
-Fund System
+Bill Upload System (`/bills` storage path + bill upload widget)
 
-Bill Upload System
-
-Reports
+Reports (`/reports`)
 
 ---
 
@@ -190,25 +203,32 @@ Reports
 
 Status:
 
-PARTIAL
+PARTIAL (Corrected 2026-11-29 — Reports, User Management and Monitoring
+below all exist and are routed; only Analytics has no dedicated screen)
 
 Completed:
 
 Dashboard UI
 
+Reports (`/reports`)
+
+User Management (`/users`)
+
+Monitoring Screens (`/company-monitor`, `/mismatch-dashboard`, `/audit-log`)
+
 Pending:
 
-Reports
-
-User Management
-
-Monitoring Screens
-
-Analytics
+Analytics (no dedicated analytics screen)
 
 ---
 
 # NEXT PRIORITY
+
+> Corrected 2026-11-29: the priorities below are stale — the Clerk module,
+> inventory issue system, recovery system and expense system are all built
+> (see module sections above). Current priorities per the Nov 2026 audit:
+> Ustad dashboard build, server-side subscription enforcement, backup
+> wiring + restore, trainee uid↔chest scoping, AI confirmation handshake.
 
 Priority 1
 
@@ -252,7 +272,13 @@ Creates Actual Fund Management.
 
 # DATABASE COLLECTIONS
 
-Current Collections
+> Corrected 2026-11-29: `firestore.rules` has 78 `match` blocks covering 75
+> top-level collections (plus the `databases` wrapper and the `sizes`
+> subcollection match). The 3-collection list below is stale; the "Planned"
+> collections below all exist as rules. See `AUDIT_03_FIREBASE_ARCHITECTURE.md`
+> for the full list (itself corrected 2026-11-29).
+
+Current Collections (examples — full list in firestore.rules)
 
 users
 
@@ -260,13 +286,7 @@ trainees
 
 item_master
 
----
-
-Planned Collections
-
 issue_records
-
-inventory_transactions
 
 recoveries
 
@@ -274,15 +294,19 @@ collections
 
 expenses
 
-fund_summary
+fund_transfers
 
-weekly_programs
+weeklyPrograms
 
-ustad_details
+batches
 
-document_verification
+subscription
 
-activity_logs
+inspections
+
+findings
+
+… (75 top-level collections in total)
 
 ---
 
@@ -412,7 +436,8 @@ Commander Monitoring
 
 Project Version:
 
-v0.1 Alpha
+v2.6.0 · RelID Relegation (Sidebar, `src/components/layout/Sidebar.tsx`) —
+the `v0.1 Alpha` label below is stale (Corrected 2026-11-29)
 
 Status:
 

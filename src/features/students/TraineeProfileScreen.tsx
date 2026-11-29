@@ -19,6 +19,8 @@ import type { TraineeSearchResult } from '../../hooks/useTraineeSearch';
 import { ReportButton } from '../../components/common/ReportButton';
 import { rejoinChestNo } from '../relegation/utils/relegation.utils';
 import { TraineeTestResultsPanel } from './TraineeTestResultsPanel';
+import { FIXED_TRAINING_ITEMS } from '../../config/businessConstants';
+import { ConfirmDialog } from '../../components/Toast';
 
 type TraineeData = TraineeSearchResult;
 
@@ -35,25 +37,10 @@ const CATEGORIES      = ['General', 'OBC', 'SC', 'ST', 'EWS'];
 const EDUCATION_QUALS = ['10th Pass', '12th Pass', 'Graduation', 'Post Graduation'];
 
 // ═══════════════════════════════════════════════════════════
-// QM CATALOG — Same as InventoryIssueScreen.tsx
-// Ye list QM ke FIXED_TRAINING_ITEMS ke equivalent hai
-// ═══════════════════════════════════════════════════════════
-const QM_FIXED_ITEMS = [
-  { name: 'DM Shoes',     emoji: '👞', category: 'Footwear' },
-  { name: 'PT Shoes',     emoji: '👟', category: 'Footwear' },
-  { name: 'Ankle Shoes',  emoji: '🥾', category: 'Footwear' },
-  { name: 'PT T-Shirt',   emoji: '👕', category: 'Uniform'  },
-  { name: 'Ground Sheet', emoji: '🛏️', category: 'Bedding'  },
-  { name: 'Plate',        emoji: '🍽️', category: 'Mess Item'},
-  { name: 'Glass',        emoji: '🥤', category: 'Mess Item'},
-  { name: 'Bucket',       emoji: '🪣', category: 'Equipment'},
-  { name: 'Mug',          emoji: '☕', category: 'Mess Item'},
-  { name: 'Mess Tin',     emoji: '🥫', category: 'Mess Item'},
-  { name: 'Mosquito Net', emoji: '🦟', category: 'Bedding'  },
-  { name: 'Water Bottle', emoji: '💧', category: 'Equipment'},
-  { name: 'Towel',        emoji: '🧻', category: 'Equipment'},
-  { name: 'Lock',         emoji: '🔒', category: 'Equipment'},
-];
+// QM CATALOG — M8: fixed items imported from config/businessConstants.ts
+// (same 14 items as InventoryIssueScreen); only custom items are fetched.
+// ═══════════════════════════════════════════════════════════════════════════
+const QM_FIXED_ITEMS = FIXED_TRAINING_ITEMS;
 
 // ── HELPERS ──
 const normalizeName = (v: string) =>
@@ -161,8 +148,13 @@ const PhotoUpload: React.FC<PhotoUploadProps> = ({
     }
   };
 
+  const [confirmPhotoDelete, setConfirmPhotoDelete] = useState(false);
   const handleDelete = async () => {
-    if (!preview || !window.confirm('Photo delete karna hai?')) return;
+    if (!preview) return;
+    setConfirmPhotoDelete(true);
+  };
+  const doDeletePhoto = async () => {
+    setConfirmPhotoDelete(false);
     setDeleting(true); setError('');
     try {
       await updateDoc(doc(db, 'trainees', traineeId), {
@@ -176,6 +168,7 @@ const PhotoUpload: React.FC<PhotoUploadProps> = ({
   if (compact) {
     return (
       <div className="flex items-center gap-2">
+        <ConfirmDialog open={confirmPhotoDelete} title="Photo delete karein?" message="Trainee ki photo permanently delete ho jayegi." onConfirm={() => void doDeletePhoto()} onCancel={() => setConfirmPhotoDelete(false)} />
         <div
           className="relative w-12 h-14 border-2 border-white/30 bg-slate-700 overflow-hidden flex items-center justify-center cursor-pointer group flex-shrink-0"
           onClick={() => !uploading && fileInputRef.current?.click()}
@@ -223,6 +216,7 @@ const PhotoUpload: React.FC<PhotoUploadProps> = ({
 
   return (
     <div className="flex flex-col items-center gap-2 flex-shrink-0">
+      <ConfirmDialog open={confirmPhotoDelete} title="Photo delete karein?" message="Trainee ki photo permanently delete ho jayegi." onConfirm={() => void doDeletePhoto()} onCancel={() => setConfirmPhotoDelete(false)} />
       <div
         className="relative group w-24 h-28 border-2 border-white/30 bg-slate-700 overflow-hidden flex items-center justify-center cursor-pointer"
         onClick={() => !uploading && !deleting && fileInputRef.current?.click()}

@@ -16,6 +16,7 @@ import { useBatch } from '../../contexts/BatchContext';
 import { useNavigate } from 'react-router-dom';
 import { ReportButton } from '../../components/common/ReportButton';
 import { isOnStrength } from '../relegation/utils/relegation.utils';
+import { ABSENT_TYPE_CODES } from '../../config/businessConstants';
 
 // ─────────────────────────────────────────────
 // TYPES
@@ -98,7 +99,8 @@ const DAYS_MAP: Record<number, string> = {
   4: 'Thursday', 5: 'Friday', 6: 'Saturday', 0: 'Sunday'
 };
 
-const ABSENT_TYPES = ['A', 'L', 'S', 'H', 'R'];
+// M8: absence codes imported from config/businessConstants.ts
+const ABSENT_TYPES = ABSENT_TYPE_CODES;
 
 const ABSENT_LABELS: Record<string, string> = {
   'A': 'Absent',

@@ -1,13 +1,16 @@
 import { Navigate, useLocation } from 'react-router-dom';
+import type { ReactElement } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { ShieldAlert } from 'lucide-react';
 
 interface ProtectedRouteProps {
-  children: JSX.Element;
-  allowedRoles?: string[];
+  children: ReactElement; // L4: deprecated JSX.Element namespace replaced
+  allowedRoles?: readonly string[]; // M12: role groups in permissions.ts are readonly tuples
+  /** M13: developer (isDeveloper) accounts pass even if their role is not listed. */
+  allowDeveloper?: boolean;
 }
 
-export const ProtectedRoute = ({ children, allowedRoles }: ProtectedRouteProps) => {
+export const ProtectedRoute = ({ children, allowedRoles, allowDeveloper }: ProtectedRouteProps) => {
   const { user, loading } = useAuth();
   const location = useLocation();
 
@@ -34,7 +37,7 @@ export const ProtectedRoute = ({ children, allowedRoles }: ProtectedRouteProps) 
     );
   }
 
-  if (allowedRoles && !allowedRoles.includes(user.role) && user.role !== 'Company Commander') {
+  if (allowedRoles && !allowedRoles.includes(user.role) && user.role !== 'Company Commander' && !(allowDeveloper && user.isDeveloper)) {
     return (
       <div className="h-screen w-screen flex items-center justify-center bg-slate-100 flex-col">
         <ShieldAlert size={48} className="text-status-danger mb-4" />

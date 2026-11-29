@@ -23,8 +23,48 @@
 import { initializeApp, deleteApp, FirebaseApp } from 'firebase/app';
 import { getAuth, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { getFirestore, doc, setDoc, addDoc, collection, getDoc, getDocs } from 'firebase/firestore';
+import { getFunctions, httpsCallable } from 'firebase/functions';
 import { toJSDate } from '../../../utils/date.utils';
 import { UnitSubscription, SubscriptionPlan } from '../types/subscription.types';
+
+// ─────────────────────────────────────────────
+// H2 / C1 — BRIDGE ERROR PATH (explicit) + SERVER-SIDE PUSH
+// ─────────────────────────────────────────────
+// Rules ab `customers` / `companyBridges` sirf active developer ko dete
+// hain (master project), aur company project me `subscription/current`
+// sirf `manageSubscription` Cloud Function likh sakta hai (direct client
+// write denied). Isliye pushSubToCompany ab company project ke function ko
+// bulata hai — direct setDoc nahi. Sync user ko company project me ACTIVE
+// Company Commander hona chahiye (deploy script ye users doc banata hai);
+// warna function permission-denied dega aur yahan explicit error milega.
+// Bridge creds abhi bhi customers doc ke `bridge` field me hain (H2
+// REMAINING: Secret Manager me le jana baaki hai — Sunil ka decision).
+const toBridgeError = (e: unknown): Error => {
+  const err = e as { code?: string; message?: string };
+  if (err?.code === 'permission-denied' || err?.code === 'functions/permission-denied'
+    || /permission-denied|Missing or insufficient permissions/i.test(err?.message ?? '')) {
+    return new Error(
+      'Bridge sync fail: company app ka sync user active Company Commander nahi hai, ya master ka '
+      + 'bridge record developer-only hai. Deploy script se sync user ka users doc (role CC, isActive true) check karo.',
+    );
+  }
+  return e instanceof Error ? e : new Error(String(e));
+};
+const withBridgeErrors = <T extends unknown[], R>(
+  fn: (...args: T) => Promise<R>,
+): ((...args: T) => Promise<R>) => async (...args: T): Promise<R> => {
+  try {
+    return await fn(...args);
+  } catch (e) {
+    throw toBridgeError(e);
+  }
+};
+
+/** Company project ke Cloud Functions (bridge app instance pe). */
+const companyFunctions = (companyApp: FirebaseApp) => {
+  const region = (import.meta.env.VITE_FUNCTIONS_REGION as string | undefined) || 'us-central1';
+  return getFunctions(companyApp, region);
+};
 
 export interface CompanyBridge {
   projectId: string;
@@ -53,10 +93,12 @@ const openCompany = async (bridge: CompanyBridge) => {
 
 /**
  * ⚡ Company app ke 'subscription/current' pe master wala sub PUSH karo.
- * merge:true — ownerKey jaise company-side fields safe rehte hain.
- * Saath me plan catalog bhi push hota hai (price mismatch kabhi nahi hoga).
+ * C1: direct setDoc BAND hai — company project ka `manageSubscription`
+ * function (action 'syncFromMaster') plan/amount/endDate validate karke
+ * likhta hai. Plan catalog sync abhi bhi direct setDoc hai (rules: CC
+ * write allowed) aur history addDoc bhi (rules: CC create allowed).
  */
-export const pushSubToCompany = async (
+export const pushSubToCompany = withBridgeErrors(async (
   bridge: CompanyBridge,
   sub: UnitSubscription,
   opts: { note: string; plans?: SubscriptionPlan[] },
@@ -64,15 +106,17 @@ export const pushSubToCompany = async (
   const { app, a, db2 } = await openCompany(bridge);
   try {
     const nowIso = new Date().toISOString();
-    await setDoc(
-      doc(db2, 'subscription', 'current'),
-      {
-        ...sub,
-        updatedAt: nowIso,
-        updatedBy: `MASTER-SYNC (${sub.updatedBy || 'Owner'})`,
-      },
-      { merge: true },
-    );
+    // Server-side apply: function plan catalog se amount/duration validate
+    // karke endDate = startDate + durationMonths dobara compute karta hai.
+    const applySub = httpsCallable(companyFunctions(app), 'manageSubscription');
+    await applySub({
+      action: 'syncFromMaster',
+      planId: sub.planId,
+      startDate: sub.startDate,
+      paymentMode: sub.paymentMode,
+      paymentRef: sub.paymentRef,
+      remarks: `${opts.note} · MASTER-SYNC (${sub.updatedBy || 'Owner'})`,
+    });
     await addDoc(collection(db2, 'subscriptionHistory'), {
       action: 'MASTER_SYNC',
       planId: sub.planId,
@@ -94,10 +138,10 @@ export const pushSubToCompany = async (
   } finally {
     await deleteApp(app);
   }
-};
+});
 
 /** Bridge health-check — company app ka current sub padhke batao (UI status ke liye) */
-export const checkCompanyBridge = async (bridge: CompanyBridge): Promise<string> => {
+export const checkCompanyBridge = withBridgeErrors(async (bridge: CompanyBridge): Promise<string> => {
   const { app, a, db2 } = await openCompany(bridge);
   try {
     const snap = await getDoc(doc(db2, 'subscription', 'current'));
@@ -108,7 +152,7 @@ export const checkCompanyBridge = async (bridge: CompanyBridge): Promise<string>
   } finally {
     await deleteApp(app);
   }
-};
+});
 
 // ═════════════════════════════════════════════════════════════
 // 🏢 COMPANY SNAPSHOT (READ-ONLY) — Company Monitor ke liye
@@ -131,7 +175,7 @@ export interface CompanySnapshot {
   fetchedAt: string;
 }
 
-export const fetchCompanySnapshot = async (bridge: CompanyBridge): Promise<CompanySnapshot> => {
+export const fetchCompanySnapshot = withBridgeErrors(async (bridge: CompanyBridge): Promise<CompanySnapshot> => {
   const { app, a, db2 } = await openCompany(bridge);
   try {
     // Ek collection fail ho jaye to baaki data phir bhi dikhe
@@ -196,4 +240,4 @@ export const fetchCompanySnapshot = async (bridge: CompanyBridge): Promise<Compa
     try { await signOut(a); } catch { /* noop */ }
     await deleteApp(app);
   }
-};
+});

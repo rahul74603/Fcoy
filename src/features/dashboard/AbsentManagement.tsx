@@ -14,6 +14,8 @@ import {
 import { db } from '../../config/firebase';
 import { useBatch } from '../../contexts/BatchContext';
 import { ReportButton } from '../../components/common/ReportButton';
+import { ABSENT_TYPES } from '../../config/businessConstants';
+import { useToast, ConfirmDialog } from '../../components/Toast';
 
 // ─── Types ───
 interface AbsentRecord {
@@ -47,15 +49,7 @@ interface TraineeBasic {
   [key: string]: any;
 }
 
-// ─── Constants ───
-const ABSENT_TYPES = [
-  { value: 'A', label: 'Absent (बिना बताए)', color: 'bg-red-100 text-red-800 border-red-300' },
-  { value: 'L', label: 'Leave (छुट्टी पर)', color: 'bg-amber-100 text-amber-800 border-amber-300' },
-  { value: 'S', label: 'Sick / MI Room (बीमार)', color: 'bg-orange-100 text-orange-800 border-orange-300' },
-  { value: 'H', label: 'Hospitalized (अस्पताल)', color: 'bg-purple-100 text-purple-800 border-purple-300' },
-  { value: 'R', label: 'Rest / Excused (आराम)', color: 'bg-blue-100 text-blue-800 border-blue-300' },
-  { value: 'M', label: 'Medical Appointment', color: 'bg-teal-100 text-teal-800 border-teal-300' },
-];
+// M8: ABSENT_TYPES now imported from config/businessConstants.ts (single source).
 
 const getTypeInfo = (type: string) =>
   ABSENT_TYPES.find(t => t.value === type) || ABSENT_TYPES[0];
@@ -80,6 +74,8 @@ export const AbsentManagement: React.FC = () => {
   const [loading, setLoading]       = useState(true);
   const [saving, setSaving]         = useState(false);
   const [message, setMessage]       = useState('');
+  const toast = useToast();
+  const [confirmAction, setConfirmAction] = useState<{ kind: 'return' | 'delete'; record: AbsentRecord; id?: string } | null>(null);
 
   const [showForm, setShowForm]     = useState(false);
   const [editId, setEditId]         = useState<string | null>(null);
@@ -239,7 +235,10 @@ export const AbsentManagement: React.FC = () => {
 
   // ── Mark Returned ──
   const handleReturn = async (record: AbsentRecord) => {
-    if (!window.confirm(`${record.traineeName} wapas aa gaya?`)) return;
+    setConfirmAction({ kind: 'return', record });
+    return;
+  };
+  const doReturn = async (record: AbsentRecord) => {
     try {
       if (record.source === 'medical' && record.linkedMedicalId) {
         await updateDoc(doc(db, 'medicalRecords', record.linkedMedicalId), { status: 'Fit / Discharged' });
@@ -251,23 +250,28 @@ export const AbsentManagement: React.FC = () => {
         });
       }
       await updateDoc(doc(db, 'trainees', record.traineeId), { attn: 'P', medStat: 'SHAPE-1' });
+      toast.success(`${record.traineeName} returned`);
       fetchData();
     } catch (err) {
-      alert('Error updating!');
+      toast.error('Error updating!');
     }
   };
 
   // ── Delete ──
   const handleDelete = async (id: string) => {
-    if (!window.confirm('Delete karna hai?')) return;
+    const record = records.find((r) => r.id === id);
+    setConfirmAction({ kind: 'delete', record: record ?? ({ id, traineeName: '', chestNo: '' } as AbsentRecord), id });
+  };
+  const doDelete = async (id: string) => {
     try {
       if (id.startsWith('medical_')) {
         await deleteDoc(doc(db, 'medicalRecords', id.replace('medical_', '')));
       } else {
         await deleteDoc(doc(db, 'absentRecords', id));
       }
+      toast.success('Record deleted');
       fetchData();
-    } catch { alert('Delete failed!'); }
+    } catch { toast.error('Delete failed!'); }
   };
 
   // ── Edit ──
@@ -334,6 +338,22 @@ export const AbsentManagement: React.FC = () => {
   // ═══════════════════════════════
   return (
     <div className="w-full flex flex-col space-y-4 pb-8">
+      <ConfirmDialog
+        open={!!confirmAction}
+        title={confirmAction?.kind === 'return' ? 'Mark returned?' : 'Delete karein?'}
+        message={confirmAction?.kind === 'return'
+          ? `${confirmAction.record.traineeName} wapas aa gaya?`
+          : 'Ye record permanently delete ho jayega. Ye action undo nahi ho sakta.'}
+        confirmLabel={confirmAction?.kind === 'return' ? 'Mark Returned' : 'Delete'}
+        onConfirm={() => {
+          const action = confirmAction;
+          setConfirmAction(null);
+          if (!action) return;
+          if (action.kind === 'return') void doReturn(action.record);
+          else if (action.id) void doDelete(action.id);
+        }}
+        onCancel={() => setConfirmAction(null)}
+      />
 
       {!hasBatch && (
         <div className="bg-red-900 border border-red-600 px-4 py-3 flex items-center gap-3">

@@ -36,7 +36,7 @@ const BatchSwitcher: React.FC = () => {
 
   if (allBatches.length === 0) {
     return (
-      <div className="hidden xl:flex items-center gap-1.5 border-2 rounded-lg px-2.5 py-1.5 bg-amber-50 border-amber-400" title="Koi batch list nahi mili">
+      <div className="flex items-center gap-1.5 border-2 rounded-lg px-2.5 py-1.5 bg-amber-50 border-amber-400" title="Koi batch list nahi mili">
         <Layers size={13} className="text-amber-700" />
         <span className="text-[11px] font-black uppercase text-amber-800">No batch</span>
       </div>
@@ -44,13 +44,14 @@ const BatchSwitcher: React.FC = () => {
   }
   return (
     <div
-      className={`hidden xl:flex items-center gap-1.5 border-2 rounded-lg px-2.5 py-1.5 ${
+      className={`flex items-center gap-1.5 border-2 rounded-lg px-2.5 py-1.5 ${
         currentBatch?.status === 'active' ? 'bg-green-50 border-green-400' : 'bg-slate-50 border-slate-400'
       }`}
       title="Batch Rule: har screen sirf SELECTED batch ka data dikhayegi — 2 batches ka data kabhi mix nahi"
     >
       <Layers size={13} className="text-green-700" />
       <select
+        aria-label="Select active batch"
         value={currentBatch?.id ?? ''}
         onChange={e => setSelectedBatch(e.target.value)}
         className="bg-transparent text-[11px] font-black uppercase text-slate-800 outline-none cursor-pointer max-w-[170px]"
@@ -192,6 +193,9 @@ export const EnterpriseLayout: React.FC<EnterpriseLayoutProps> = ({ children }) 
             </div>
             <GlobalSearch className="w-full sm:min-w-[240px]" />
             <BatchSwitcher />
+            <span className="shrink-0 text-[10px] font-bold uppercase text-slate-500 xl:hidden" aria-label="Today's date">
+              {time.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
+            </span>
           </div>
         </header>
 

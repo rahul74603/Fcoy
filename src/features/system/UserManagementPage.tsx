@@ -20,6 +20,8 @@ import { getApps, initializeApp } from 'firebase/app';
 import { db, firebaseConfig } from '../../config/firebase';
 import { useAuth } from '../../contexts/AuthContext';
 import { useBatch } from '../../contexts/BatchContext';
+import { useToast, ConfirmDialog } from '../../components/Toast';
+import { isCompanyCommander } from '../../config/permissions';
 import { createStaffAccount } from './api/staffProvisioning.client';
 import { Layers } from 'lucide-react';
 
@@ -56,6 +58,8 @@ export const UserManagementPage = () => {
   const [message, setMessage] = useState('');
   const [creating, setCreating] = useState(false);
   const [search, setSearch] = useState('');
+  const toast = useToast();
+  const [confirmAction, setConfirmAction] = useState<{ kind: 'reset' | 'delete'; user: UserModel; warn?: string } | null>(null);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -67,6 +71,28 @@ export const UserManagementPage = () => {
   });
   const [soBatchIds, setSoBatchIds] = useState<string[]>([]);
   const [showPw, setShowPw] = useState(false);
+  // H3: link a Trainee-role login to its trainee record (authUid). Loaded
+  // only when the form role is Trainee (CC can read the roster).
+  const [traineeOptions, setTraineeOptions] = useState<{ id: string; chestNo: string; name: string }[]>([]);
+  const [linkTraineeId, setLinkTraineeId] = useState('');
+
+  useEffect(() => {
+    if (formData.role !== 'Trainee') return;
+    (async () => {
+      try {
+        const snap = await getDocs(collection(db, 'trainees'));
+        const list: { id: string; chestNo: string; name: string }[] = [];
+        snap.forEach(d => {
+          const data = d.data() as any;
+          list.push({ id: d.id, chestNo: String(data.chestNo ?? ''), name: String(data.name ?? '') });
+        });
+        list.sort((a, b) => a.chestNo.localeCompare(b.chestNo, undefined, { numeric: true }));
+        setTraineeOptions(list);
+      } catch (e) {
+        console.error('Failed to load trainees for linking:', e);
+      }
+    })();
+  }, [formData.role]);
   const [resetting, setResetting] = useState('');
   const [assignFor, setAssignFor] = useState<UserModel | null>(null);
   const [assignDraft, setAssignDraft] = useState<string[]>([]);
@@ -143,11 +169,14 @@ export const UserManagementPage = () => {
         designation: formData.designation,
         role: formData.role,
         assignedBatchIds: formData.role === 'Senior Officer / Inspector' ? soBatchIds : [],
+        // H3: link the new Auth uid to the chosen trainee record.
+        traineeId: formData.role === 'Trainee' ? (linkTraineeId || undefined) : undefined,
       });
 
       setMessage(`SUCCESS: ${email} ka LOGIN account ban gaya ✓ — password staff ko de do.`);
       setFormData({ name: '', email: '', password: '', phone: '', designation: '', role: 'Clerk' });
       setSoBatchIds([]);
+      setLinkTraineeId('');
       fetchUsers();
     } catch (err: any) {
       setMessage(`ERROR: ${err.message}`);
@@ -158,7 +187,9 @@ export const UserManagementPage = () => {
 
   // ── PASSWORD RESET: staff ko reset email bhejo ──
   const handleResetPassword = async (u: UserModel) => {
-    if (!window.confirm(`${u.email} pe password-reset email bheje? (Link wali mail jayegi)`)) return;
+    setConfirmAction({ kind: 'reset', user: u });
+  };
+  const doResetPassword = async (u: UserModel) => {
     setResetting(u.id);
     try {
       const staffAuth = provisionAuth();
@@ -178,7 +209,7 @@ export const UserManagementPage = () => {
       await updateDoc(doc(db, 'users', id), { isActive: !currentStatus });
       fetchUsers();
     } catch (error) {
-      alert('Failed to update status');
+      toast.error('Failed to update status');
     }
   };
 
@@ -191,7 +222,9 @@ export const UserManagementPage = () => {
         '• Firebase AUTHENTICATION account DELETE NAHI hota — wo Admin SDK / backend / Firebase Console se alag se delete karna hota hai.\n' +
         '• Recommendation: pehle "Active" ko Disabled karo (Deactivate) — turant access band. Delete sirf broken/duplicate profile ke liye.\n\n' +
         'Profile ko pehle Deactivate bhi kar diya jayega taaki koi access na rahe. DELETE karein?';
-    if (!window.confirm(warn)) return;
+    setConfirmAction({ kind: 'delete', user: u, warn });
+  };
+  const doDeleteProfile = async (u: UserModel, broken: boolean) => {
     try {
       // Safety: deactivate FIRST so the account can never authenticate with
       // a stale session even before the profile doc is removed.
@@ -207,11 +240,11 @@ export const UserManagementPage = () => {
       );
       fetchUsers();
     } catch (error) {
-      alert('Delete failed');
+      toast.error('Delete failed');
     }
   };
 
-  if (user?.role !== 'Company Commander') {
+  if (!isCompanyCommander(user?.role)) {
     return <div className="p-4 text-red-600 font-bold uppercase">Restricted Area: Commander Clearance Required</div>;
   }
 
@@ -219,6 +252,22 @@ export const UserManagementPage = () => {
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
+      <ConfirmDialog
+        open={!!confirmAction}
+        title={confirmAction?.kind === 'reset' ? 'Password reset email bhejein?' : 'Profile delete karein?'}
+        message={confirmAction?.kind === 'reset'
+          ? `${confirmAction.user.email} pe password-reset email bheje? (Link wali mail jayegi)`
+          : (confirmAction?.warn ?? '')}
+        confirmLabel={confirmAction?.kind === 'reset' ? 'Send Email' : 'Delete'}
+        onConfirm={() => {
+          const action = confirmAction;
+          setConfirmAction(null);
+          if (!action) return;
+          if (action.kind === 'reset') void doResetPassword(action.user);
+          else void doDeleteProfile(action.user, !isLoginCapable(action.user.id));
+        }}
+        onCancel={() => setConfirmAction(null)}
+      />
       <div className="flex justify-between items-end border-b-2 border-military-800 pb-2">
         <div>
           <h1 className="text-2xl font-bold text-military-900 uppercase tracking-wider">User Management</h1>
@@ -315,6 +364,23 @@ export const UserManagementPage = () => {
                   ))}
                   {allBatches.length === 0 && <span className="text-[10px] text-slate-400">No batches found.</span>}
                 </div>
+              </div>
+            )}
+
+            {/* Link trainee record — only for Trainee role (H3) */}
+            {formData.role === 'Trainee' && (
+              <div className="bg-amber-50 border border-amber-200 rounded p-3">
+                <label className="text-[10px] font-bold text-amber-900 uppercase">Link Trainee Record (Chest No.)</label>
+                <p className="text-[9px] text-amber-700 mt-0.5">
+                  Is login ko kis trainee se jodna hai? Link karne par trainee sirf apna record dekh payega. Bina link ke account ban jayega par trainee dashboard khaali dikhega.
+                </p>
+                <select value={linkTraineeId} onChange={e => setLinkTraineeId(e.target.value)} className={`${inputClass} mt-2`}>
+                  <option value="">— Link mat karo (baad me Clerk link kar dega) —</option>
+                  {traineeOptions.map(t => (
+                    <option key={t.id} value={t.id}>Chest {t.chestNo} — {t.name}</option>
+                  ))}
+                </select>
+                {traineeOptions.length === 0 && <span className="text-[10px] text-slate-400">Koi trainee record nahi mila.</span>}
               </div>
             )}
 

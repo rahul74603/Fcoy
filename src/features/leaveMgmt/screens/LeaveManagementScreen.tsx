@@ -161,8 +161,8 @@ export const LeaveManagementScreen: React.FC = () => {
     <div className="w-full max-w-6xl mx-auto p-4 space-y-4">
       <div className="bg-gradient-to-r from-amber-900 to-amber-700 rounded-xl px-6 py-4 flex items-center justify-between">
         <div>
-          <h1 className="text-lg font-black text-white uppercase tracking-wider">✈️ Chhutti Prabandhan</h1>
-          <p className="text-[10px] text-amber-200">Leave Management — BSF STC Pattern</p>
+          <h1 className="text-lg font-black text-white uppercase tracking-wider">✈️ Trainee Leave (Chhutti Prabandhan)</h1>
+          <p className="text-[10px] text-amber-200">Trainee leave — BSF STC Pattern · Staff/Ustad leave ke liye &quot;Staff Leave&quot; screen dekhein (/staff-leave). Dono alag systems hain — merge abhi product decision ke liye pending hai.</p>
         </div>
         <button onClick={() => setShowCreateModal(true)} className="bg-white text-amber-800 px-4 py-2 rounded-lg text-xs font-black uppercase flex items-center gap-2 hover:bg-amber-50">
           <Plus size={14} /> Apply Leave

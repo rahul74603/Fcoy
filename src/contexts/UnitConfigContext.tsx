@@ -78,7 +78,6 @@ export const UnitConfigProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const refreshUnitConfig = useCallback(() => {
     // onSnapshot already handles real-time updates
     // ye manual trigger ke liye hai agar kahi zarurat ho
-    console.log('UnitConfig is real-time synced via onSnapshot');
   }, []);
 
   return (

@@ -22,16 +22,16 @@ import {
   createUserWithEmailAndPassword, signOut, User,
 } from 'firebase/auth';
 import {
-  collection, doc, getDocs, setDoc, addDoc, limit, query,
+  collection, doc, getDocs, setDoc, limit, query,
 } from 'firebase/firestore';
 import { auth, db , firebaseConfig } from '../../config/firebase';
-import { hashOwnerKey, generateSalt } from '../subscription/utils/ownerKey';
+import { generateOwnerKey, hashOwnerKeyDetailed } from '../subscription/utils/ownerKey';
 import {
   AlertTriangle, CheckCircle2, Loader2, Building2, Rocket,
 } from 'lucide-react';
-import { fetchPlans } from '../subscription/api/subscription.api';
+import { fetchPlans, activatePlan, initPendingSubscription, storeOwnerKeyHash } from '../subscription/api/subscription.api';
 import {
-  SubscriptionPlan, addMonths, PAYMENT_MODES,
+  SubscriptionPlan, PAYMENT_MODES,
 } from '../subscription/types/subscription.types';
 
 interface WizardForm {
@@ -143,56 +143,35 @@ export const FirstRunSetupScreen: React.FC = () => {
       }, { merge: true });
 
       // ── Step 5: Subscription plan activate ──
+      // C1/C2: subscription/current client se KABHI nahi likha jata — sirf
+      // `manageSubscription` Cloud Function likhta hai (rules direct write
+      // deny karte hain). Owner-key hash bhi function ke through
+      // `subscription/ownerKey` doc me jata hai (first-run window me hi).
       setStep('5/6 · Subscription setup...');
       const allPlans = await fetchPlans(); // pehli baar me defaults seed ho jaate hain
       setPlans(allPlans);
       const plan = allPlans.find(p => p.id === planId) ?? allPlans[0];
-      // Owner ka secret renew key — company ko kabhi mat dena (master notes me save karo)
-      const ownerKey = 'OWN-' + Math.random().toString(36).slice(2, 8).toUpperCase();
-      // 🔒 Store ONLY a salted hash of the key — never the plaintext.
-      const ownerKeySalt = generateSalt();
-      const ownerKeyHash = await hashOwnerKey(ownerKey, ownerKeySalt);
+      // Owner ka secret renew key — 128-bit, company ko kabhi mat dena
+      // (master notes me save karo). Sirf salted iterated hash store hota hai.
+      const ownerKey = generateOwnerKey();
+      const keyHash = await hashOwnerKeyDetailed(ownerKey);
+      await storeOwnerKeyHash({
+        ownerKeyHash: keyHash.hash,
+        ownerKeySalt: keyHash.salt,
+        ownerKeyAlgo: keyHash.algo,
+        ownerKeyIterations: keyHash.iterations,
+      });
       if (givePlan && plan) {
-        const start = new Date();
-        const end = addMonths(start, plan.durationMonths);
-        await setDoc(doc(db, 'subscription', 'current'), {
-          planId: plan.id,
-          planName: plan.name,
-          durationMonths: plan.durationMonths,
-          amount: plan.price,
-          startDate: start.toISOString(),
-          endDate: end.toISOString(),
+        await activatePlan(plan, email, {
           paymentMode: payMode,
           paymentRef: payRef.trim() || 'FIRST-RUN',
           remarks: `First-run activation — ${unitName}`,
-          updatedAt: now,
-          updatedBy: email,
-          ownerKeyHash,
-          ownerKeySalt,
-        });
-        await addDoc(collection(db, 'subscriptionHistory'), {
-          action: 'ACTIVATED',
-          planId: plan.id, planName: plan.name, amount: plan.price,
-          startDate: start.toISOString(), endDate: end.toISOString(),
-          remarks: `First-run activation — ${unitName}`, by: email, at: now,
         });
       } else {
         setStep('5/6 · Owner key bana raha hai (plan PENDING - app LOCKED)...');
-        await setDoc(doc(db, 'subscription', 'current'), {
-          planId: '',
-          planName: '(Pending Activation)',
-          durationMonths: 0,
-          amount: 0,
-          startDate: '',
-          endDate: '',
-          paymentMode: '',
-          paymentRef: '',
-          remarks: 'Pending owner activation - plan owner key se lagega (payment ke baad)',
-          updatedAt: now,
-          updatedBy: email,
-          ownerKeyHash,
-          ownerKeySalt,
-        });
+        await initPendingSubscription(
+          'Pending owner activation - plan owner key se lagega (payment ke baad)',
+        );
       }
 
       // ── Step 6: Setup marker (doobara mat chalne de) ──

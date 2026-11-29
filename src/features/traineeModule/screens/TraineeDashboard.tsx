@@ -36,6 +36,10 @@ export const TraineeDashboard: React.FC = () => {
   const [notices, setNotices] = useState<TraineeNotice[]>([]);
   const [attendanceData, setAttendanceData] = useState<Record<string, { present: number; absent: number; total: number }>>({});
   const [loading, setLoading] = useState(true);
+  // H3: a Trainee-role account has no linked trainee record yet (legacy
+  // docs have no authUid) — show an explicit "link your account" state
+  // instead of an empty roster.
+  const [linkMissing, setLinkMissing] = useState(false);
   const isTraineeUser = user?.role === 'Trainee' || /trainee/i.test(String(user?.role ?? ''));
   const [activeTab, setActiveTab] = useState<'report' | 'platoon' | 'updates' | 'notices' | 'myinfo'>(
     isTraineeUser ? 'report' : 'platoon'
@@ -59,10 +63,24 @@ export const TraineeDashboard: React.FC = () => {
     if (!batch || !user) return;
     setLoading(true);
     try {
-      // Load all trainees for this batch
-      const traineeSnap = await getDocs(query(collection(db, 'trainees'), where('batchId', '==', batch.id)));
+      // H3: Firestore rules let a Trainee read ONLY the trainee doc whose
+      // authUid is their own uid — a batchId roster query permission-denies
+      // for Trainee-role users. Staff keep the full roster read; trainees
+      // query their own doc only. (periodAttendance reads are still allowed
+      // for trainees, so the attendance query below is unchanged.)
       const tList: any[] = [];
-      traineeSnap.forEach(d => tList.push({ id: d.id, ...d.data() }));
+      if (isTraineeUser) {
+        const mySnap = await getDocs(query(
+          collection(db, 'trainees'),
+          where('authUid', '==', user.uid),
+        ));
+        mySnap.forEach(d => tList.push({ id: d.id, ...d.data() }));
+        setLinkMissing(tList.length === 0);
+      } else {
+        const traineeSnap = await getDocs(query(collection(db, 'trainees'), where('batchId', '==', batch.id)));
+        traineeSnap.forEach(d => tList.push({ id: d.id, ...d.data() }));
+        setLinkMissing(false);
+      }
       tList.sort((a, b) => {
         const pA = (a.platoon || '').localeCompare(b.platoon || '');
         if (pA !== 0) return pA;
@@ -205,6 +223,21 @@ export const TraineeDashboard: React.FC = () => {
           <span className="text-xs text-slate-500">Ka din ka data dekhna hai</span>
         </div>
       </div>
+
+      {/* H3: trainee account is not linked to any trainee record yet */}
+      {linkMissing && (
+        <div className="max-w-6xl mx-auto px-4 mt-3">
+          <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 flex gap-3">
+            <AlertTriangle size={20} className="text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="text-sm font-bold text-amber-800">Aapka account abhi kisi trainee record se link nahi hai</p>
+              <p className="text-xs text-amber-700 mt-1">
+                Clerk se apna Chest Number is login account se link karwayein — uske baad aapki apni details, attendance aur reports yahan dikhengi.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Overall Stats */}
       <div className="max-w-6xl mx-auto px-4 mt-3">

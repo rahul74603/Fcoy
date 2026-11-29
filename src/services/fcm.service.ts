@@ -84,7 +84,8 @@ export function onForegroundMessage(callback: (payload: any) => void) {
   try {
     const messaging = getMessaging(app);
     return onMessage(messaging, (payload) => {
-      console.log('FCM: Notification aayi:', payload);
+      // H11: never log notification payloads (may contain PII).
+      console.log('FCM: Notification aayi');
       callback(payload);
     });
   } catch {
