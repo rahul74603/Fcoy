@@ -12,6 +12,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
 
@@ -20,8 +21,22 @@ const root = path.resolve(__dirname, '..');
 
 let passed = 0;
 const failures = [];
+const pending = [];
 function test(name, fn) {
-  try { fn(); passed += 1; console.log(`  ✓ ${name}`); }
+  try {
+    const r = fn();
+    // Async tests MUST be awaited: previously test() never awaited the
+    // returned promise, so every async assertion was vacuous (it always
+    // counted as passed). Collect promises and await them before the summary.
+    if (r && typeof r.then === 'function') {
+      pending.push(r.then(
+        () => { passed += 1; console.log(`  ✓ ${name}`); },
+        (e) => { failures.push({ name, err: e }); console.log(`  ✗ ${name}\n      ${e.message}`); },
+      ));
+    } else {
+      passed += 1; console.log(`  ✓ ${name}`);
+    }
+  }
   catch (e) { failures.push({ name, err: e }); console.log(`  ✗ ${name}\n      ${e.message}`); }
 }
 
@@ -241,11 +256,27 @@ test('ownerKey hash verifies and does not store plaintext', async () => {
   assert.ok(!hash.includes('AB12CD'));
 });
 
-test('legacy plaintext ownerKey still verifies (migration path)', async () => {
+test('legacy plaintext ownerKey NEVER verifies (plaintext is not a credential)', async () => {
+  // C2 fix: the legacy plaintext fallback was removed. A stored plaintext
+  // `ownerKey` field must never grant access — only a hash record does.
   const ok = await ownerKey.verifyOwnerKey('OWN-LEGACY', { ownerKey: 'OWN-LEGACY' });
-  assert.equal(ok, true);
+  assert.equal(ok, false);
   const bad = await ownerKey.verifyOwnerKey('OWN-OTHER', { ownerKey: 'OWN-LEGACY' });
   assert.equal(bad, false);
+});
+
+test('legacy single-SHA-256 ownerKey hash still verifies (migration path)', async () => {
+  // Pre-C2 hashes were a single SHA-256 of `fcoy-owner:{salt}:{KEY}` with
+  // no algo recorded. They must keep verifying until re-hashed to PBKDF2.
+  const salt = 'abcdef0123456789abcdef0123456789';
+  const key = 'OWN-LEGACY1';
+  const legacyHash = createHash('sha256')
+    .update(`fcoy-owner:${salt}:${key}`)
+    .digest('hex');
+  const ok = await ownerKey.verifyOwnerKey(key, { ownerKeyHash: legacyHash, ownerKeySalt: salt });
+  assert.equal(ok, true);
+  const wrong = await ownerKey.verifyOwnerKey('OWN-OTHER1', { ownerKeyHash: legacyHash, ownerKeySalt: salt });
+  assert.equal(wrong, false);
 });
 
 console.log('\n■ LOCAL DATE HELPERS');
@@ -587,15 +618,21 @@ test('every write tool has a confirmation gate (confirmToken compare)', () => {
   const gates = (aiBizSrc.match(/args\.confirmToken !== tcx\.confirmToken/g) || []).length;
   assert.ok(gates >= 5, `expected >=5 confirmation gates, found ${gates}`);
 });
-test('bulk trainee NEVER invents data: empty names → needsInput, no addDoc', () => {
+test('bulk trainee NEVER invents data: empty names → needsInput, no write', () => {
   // The createTrainees function must return a needsInput result when no names
-  // are given, and the addDoc loop must be AFTER that early return.
+  // are given, and that early return must precede ANY write primitive.
+  // Writes are now done via runTransaction (tx.set), not the old addDoc loop,
+  // so the assertion accepts any write primitive.
   const fnStart = aiBizSrc.indexOf('export async function createTrainees');
   const fnBody = aiBizSrc.slice(fnStart, aiBizSrc.indexOf('export async function assignChest'));
   const needsInputIdx = fnBody.indexOf('needsInput: true');
-  const addDocIdx = fnBody.indexOf('addDoc(');
-  assert.ok(needsInputIdx > -1 && addDocIdx > -1 && needsInputIdx < addDocIdx,
-    'names-required prompt must precede any addDoc write');
+  const writeIdx = Math.min(
+    ...['addDoc(', 'tx.set(', 'setDoc(']
+      .map((s) => fnBody.indexOf(s))
+      .filter((i) => i > -1),
+  );
+  assert.ok(needsInputIdx > -1 && writeIdx > -1 && needsInputIdx < writeIdx,
+    'names-required prompt must precede any write');
   assert.match(fnBody, /NAHI bana sakta|never|naam chahiye/i);
 });
 test('assign_chest refuses to overwrite an occupied chest (reports holder)', () => {
@@ -603,8 +640,14 @@ test('assign_chest refuses to overwrite an occupied chest (reports holder)', () 
   const fnBody = aiBizSrc.slice(fnStart, aiBizSrc.indexOf('export async function createInspectionTool'));
   assert.match(fnBody, /already .*assigned|overwrite NAHI/i);
   const holderIdx = fnBody.indexOf('holder');
-  const updateIdx = fnBody.indexOf('updateDoc(');
-  assert.ok(holderIdx > -1 && holderIdx < updateIdx, 'occupancy check must precede the update');
+  // The update now runs via runTransaction (tx.update), not updateDoc —
+  // the occupancy check must precede whichever write primitive is used.
+  const updateIdx = Math.min(
+    ...['updateDoc(', 'tx.update(']
+      .map((s) => fnBody.indexOf(s))
+      .filter((i) => i > -1),
+  );
+  assert.ok(holderIdx > -1 && updateIdx > -1 && holderIdx < updateIdx, 'occupancy check must precede the update');
 });
 test('finance writes use explicit fund collections, not generic writes', () => {
   assert.match(aiBizSrc, /mess_fund_expenses|training_fund_expenses|general_fund_expenses|company_assets_expenses/);
@@ -797,6 +840,9 @@ test('no blob: URL is persisted as a document on upload failure', () => {
 });
 
 // ── Summary ──
+// Await async tests before reporting: without this the summary prints
+// before async assertions settle (see test() above).
+await Promise.allSettled(pending);
 console.log(`\n══════════════════════════════════════`);
 console.log(`PASSED: ${passed}   FAILED: ${failures.length}`);
 if (failures.length) {
