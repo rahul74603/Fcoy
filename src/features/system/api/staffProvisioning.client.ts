@@ -22,6 +22,10 @@ export interface CreateStaffInput {
   phone?: string;
   designation?: string;
   assignedBatchIds?: string[];
+  // H3: for Trainee-role accounts, the trainees/{docId} to link this Auth
+  // uid to (server stamps authUid on that trainee doc). Optional — legacy
+  // accounts without a link keep working but cannot see their own record.
+  traineeId?: string;
 }
 
 export interface CreateStaffResult {
