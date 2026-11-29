@@ -8,6 +8,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "lint": "npm run typecheck && npm run format:check && node scripts/lint-checks.mjs",
+    "format": "prettier --write vite.config.ts tsconfig.json tsconfig.node.json package.json functions/package.json .prettierrc.json scripts/lint-checks.mjs scripts/migrate-base64-to-storage.mjs",
+    "format:check": "prettier --check vite.config.ts tsconfig.json tsconfig.node.json package.json functions/package.json .prettierrc.json scripts/lint-checks.mjs scripts/migrate-base64-to-storage.mjs",
     "test": "node scripts/security-tests.mjs && node scripts/audit-rules.mjs",
     "audit:rules": "node scripts/audit-rules.mjs",
     "test:rules": "echo \"Runtime emulator tests live in functions/test. On a machine with Java + firebase-tools run: firebase emulators:exec --project fcoy-test 'npm --prefix functions run test'\""
@@ -40,6 +43,7 @@
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.8",
     "postcss": "^8.5.15",
+    "prettier": "^3.10.1",
     "tailwindcss": "^3.4.19",
     "typescript": "^5.4.5",
     "vite": "^5.3.1"
